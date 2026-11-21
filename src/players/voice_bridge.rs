@@ -37,11 +37,10 @@ impl VoiceConnection {
         target: VoiceTarget,
         frames: FrameConsumer,
         bridge: VoiceBridge,
+        connect_timeout: Duration,
     ) -> Result<Self, (String, Box<FrameConsumer>)> {
-        let config = VoiceConfig {
-            gateway_connect_timeout: Duration::from_secs(3),
-            ..VoiceConfig::default()
-        };
+        let config =
+            VoiceConfig { gateway_connect_timeout: connect_timeout, ..VoiceConfig::default() };
         let mut connection = match Connection::<GatewaySocket>::connect(&target, config).await {
             Ok(connection) => connection,
             Err(error) => return Err((error.to_string(), Box::new(frames))),

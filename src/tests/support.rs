@@ -221,6 +221,7 @@ pub(crate) fn app_state_with_shared_sources(
         filter_policy: FilterPolicy::default(),
         player_config: player::playback::PlayerConfig::default(),
         player_update_interval: Duration::from_secs(5),
+        voice_connect_timeout: Duration::from_millis(3000),
         sessions: Arc::new(SessionStore::default()),
         route_planner: None,
         metrics_endpoint: None,
