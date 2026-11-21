@@ -53,6 +53,7 @@ pub(crate) struct AppState {
     pub(crate) filter_policy: FilterPolicy,
     pub(crate) player_config: PlayerConfig,
     pub(crate) player_update_interval: Duration,
+    pub(crate) voice_connect_timeout: Duration,
     pub(crate) sessions: Arc<SessionStore>,
     pub(crate) route_planner: Option<Arc<RoutePlanner>>,
     pub(crate) metrics_endpoint: Option<String>,
@@ -111,6 +112,10 @@ impl AppState {
 
     pub(crate) const fn player_update_interval(&self) -> Duration {
         self.player_update_interval
+    }
+
+    pub(crate) const fn voice_connect_timeout(&self) -> Duration {
+        self.voice_connect_timeout
     }
 }
 
@@ -192,6 +197,9 @@ pub async fn serve_with_shutdown(
         filter_policy: FilterPolicy::configured(&config.lavalink.server.filters),
         player_config,
         player_update_interval,
+        voice_connect_timeout: Duration::from_millis(
+            config.lavalink.server.timeouts.connect_timeout_ms,
+        ),
         sessions: Arc::new(SessionStore::new(config.lavalink.server.session_timeout)),
         route_planner,
         metrics_endpoint,

@@ -112,7 +112,9 @@ pub(crate) async fn patch_player(
         }
         Omissible::Omitted => None,
     };
-    if let Omissible::Present(Some(0)) = end_time {
+    if let Omissible::Present(Some(end)) = end_time
+        && end <= 0
+    {
         return bad_request("End time must be greater than 0");
     }
     let filters = match filters {
@@ -139,7 +141,14 @@ pub(crate) async fn patch_player(
             return (StatusCode::NOT_FOUND, "Session not found").into_response();
         };
         match player
-            .connect_voice(channel_id, user_id, voice, state.sessions.clone(), session_id.clone())
+            .connect_voice(
+                channel_id,
+                user_id,
+                voice,
+                state.sessions.clone(),
+                session_id.clone(),
+                state.voice_connect_timeout(),
+            )
             .await
         {
             Ok(true) => send_player_update(&state, &session_id, &player).await,
@@ -225,7 +234,11 @@ pub(crate) async fn patch_player(
             }
         }
         if let Omissible::Present(end_time) = end_time
-            && player.player().set_end_time(end_time.map(Millis::new)).await.is_err()
+            && player
+                .player()
+                .set_end_time(end_time.and_then(|t| u64::try_from(t).ok().map(Millis::new)))
+                .await
+                .is_err()
         {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
@@ -267,8 +280,8 @@ pub(crate) async fn patch_player(
         if player
             .player()
             .set_end_time(match end_time {
-                Omissible::Present(end_time) => end_time.map(Millis::new),
-                Omissible::Omitted => None,
+                Omissible::Present(Some(end)) => u64::try_from(end).ok().map(Millis::new),
+                _ => None,
             })
             .await
             .is_err()

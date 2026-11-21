@@ -83,27 +83,28 @@ pub(crate) async fn loadtracks(
     ApiQuery(query): ApiQuery<LoadQuery>,
 ) -> impl axum::response::IntoResponse {
     let outcome = state.sources().load(SourceReference::new(query.identifier)).await;
+    let response = to_response(outcome, state.codecs());
     if state.metrics_endpoint.is_some() {
-        let (source, result) = load_result(&outcome);
+        let (source, result) = load_metrics(&response);
         state.search_metrics.record_load(source, result);
     }
-    Json(to_response(outcome, state.codecs()))
+    Json(response)
 }
 
 /// The source and result labels the reference's dev `SearchMetrics` attaches to a load.
-fn load_result(outcome: &LoadOutcome) -> (&str, &'static str) {
-    match outcome {
-        LoadOutcome::Track(track) => (super::source_name(track), "track"),
-        LoadOutcome::Playlist(playlist) => {
-            let source = playlist.tracks().first().map_or("", super::source_name);
+fn load_metrics(response: &LoadResponse) -> (&str, &'static str) {
+    match (&response.load_type, &response.data) {
+        (LoadType::Track, Some(LoadData::Track(track))) => (&track.info.source_name, "track"),
+        (LoadType::Playlist, Some(LoadData::Playlist(playlist))) => {
+            let source = playlist.tracks.first().map_or("", |t| t.info.source_name.as_str());
             (source, "playlist")
         }
-        LoadOutcome::Search(tracks) => {
-            let source = tracks.first().map_or("", super::source_name);
+        (LoadType::Search, Some(LoadData::Search(tracks))) => {
+            let source = tracks.first().map_or("", |t| t.info.source_name.as_str());
             (source, "search")
         }
-        LoadOutcome::Empty => ("", "empty"),
-        LoadOutcome::Error(_) => ("", "error"),
+        (LoadType::Empty, _) => ("", "empty"),
+        (LoadType::Error, _) => ("", "error"),
         _ => ("", "error"),
     }
 }

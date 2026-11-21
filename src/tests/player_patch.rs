@@ -293,6 +293,7 @@ async fn validation_happens_before_player_creation() {
             "track": {"encoded": null, "identifier": "memory.wav"}
         }),
         serde_json::json!({"endTime": 0}),
+        serde_json::json!({"endTime": -5}),
         serde_json::json!({
             "voice": {"token": "", "endpoint": "x", "sessionId": "y", "channelId": "z"}
         }),
@@ -461,4 +462,14 @@ async fn a_skip_transition_ends_the_current_track_and_starts_the_successor() {
         .expect("player");
     assert!(player.next_track().is_none(), "the promoted successor must be retired from nextTrack");
     drain.abort();
+}
+
+#[tokio::test]
+async fn negative_end_time_reports_specific_bad_request_message() {
+    let state = state();
+    let response = patch(state, serde_json::json!({"endTime": -100}), false).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = to_bytes(response.into_body(), 64 * 1024).await.expect("body");
+    let text = String::from_utf8(bytes.to_vec()).expect("utf8");
+    assert_eq!(text, "End time must be greater than 0");
 }

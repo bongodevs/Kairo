@@ -25,7 +25,7 @@ pub(crate) struct PlayerUpdate {
     #[serde(default)]
     pub(super) position: Omissible<u64>,
     #[serde(default)]
-    pub(super) end_time: Omissible<Option<u64>>,
+    pub(super) end_time: Omissible<Option<i64>>,
     #[serde(default)]
     pub(super) volume: Omissible<i32>,
     #[serde(default)]

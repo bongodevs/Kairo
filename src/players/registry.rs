@@ -228,6 +228,7 @@ impl PlayerEntry {
         voice: VoiceState,
         sessions: Arc<SessionStore>,
         session_id: String,
+        connect_timeout: std::time::Duration,
     ) -> Result<bool, String> {
         if self.voice() == voice && self.connected.load(Ordering::Acquire) {
             return Ok(false);
@@ -258,6 +259,7 @@ impl PlayerEntry {
                 player: self.player.clone(),
                 frame_counter: Arc::clone(&self.frame_counter),
             },
+            connect_timeout,
         )
         .await
         {
