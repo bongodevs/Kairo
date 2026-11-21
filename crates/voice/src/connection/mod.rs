@@ -6,7 +6,7 @@ mod reopen;
 mod session;
 mod wire;
 
-pub use crate::sender::{Frames, Lifecycle, Speaking};
+pub use crate::sender::{Deafen, Frames, Lifecycle, Speaking};
 pub use crate::sender::{SPEAKING_MICROPHONE, SPEAKING_PRIORITY, SPEAKING_SOUNDSHARE};
 pub use disconnect::Disconnect;
 pub use driver::Connection;

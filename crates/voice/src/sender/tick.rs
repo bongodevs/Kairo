@@ -12,6 +12,7 @@ impl Session {
         udp: &UdpSocket,
         media: &mut Media,
     ) -> Result<(bool, bool), ConnectionError> {
+        drain_inbound(udp);
         if !self.ready_to_send() {
             return Ok((true, false));
         }
@@ -56,5 +57,14 @@ impl Session {
             Err(_) => pacing.skip(),
         }
         Ok((true, !silence))
+    }
+}
+
+fn drain_inbound(udp: &UdpSocket) {
+    let mut discard = [0u8; 2048];
+    while let Ok(n) = udp.try_recv(&mut discard) {
+        if n == 0 {
+            break;
+        }
     }
 }

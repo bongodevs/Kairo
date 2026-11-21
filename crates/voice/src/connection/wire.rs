@@ -10,6 +10,9 @@ pub(super) const OP_SESSION_DESCRIPTION: u8 = 4;
 pub(super) const OP_SPEAKING: u8 = 5;
 pub(super) const OP_RESUMED: u8 = 9;
 pub(super) const OP_VIDEO: u8 = 12;
+pub(super) const OP_CLIENT_DISCONNECT: u8 = 13;
+pub(super) const OP_MEDIA_SINK_WANTS: u8 = 15;
+pub(super) const OP_VOICE_BACKEND_VERSION: u8 = 16;
 pub(super) const OPUS_PRIORITY: u16 = 1000;
 
 #[derive(Serialize)]
@@ -80,6 +83,23 @@ pub(super) fn video_announcement(ssrc: u32) -> Result<String, ConnectionError> {
 
 pub(super) fn initial_speaking(ssrc: u32) -> Result<String, ConnectionError> {
     Ok(frame_text(OP_SPEAKING, &SpeakingUpdate { speaking: 0, delay: 0, ssrc })?)
+}
+
+pub(super) fn sink_wants(
+    deafened: bool,
+    unwanted: impl IntoIterator<Item = u32>,
+) -> Result<String, ConnectionError> {
+    let mut map = serde_json::Map::new();
+    map.insert("any".to_string(), json!(if deafened { 0 } else { 100 }));
+    for ssrc in unwanted {
+        map.insert(ssrc.to_string(), json!(0));
+    }
+    Ok(frame_text(OP_MEDIA_SINK_WANTS, &serde_json::Value::Object(map))?)
+}
+
+#[allow(dead_code)]
+pub(crate) fn voice_backend_version() -> Result<String, ConnectionError> {
+    Ok(frame_text(OP_VOICE_BACKEND_VERSION, &json!({}))?)
 }
 
 pub(super) fn connection_id() -> Result<String, ConnectionError> {

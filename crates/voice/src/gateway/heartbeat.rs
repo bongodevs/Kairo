@@ -12,12 +12,15 @@ use super::socket::Socket;
 use super::wire::Frame;
 const OP_HEARTBEAT: u8 = 3;
 
+pub const MAX_UNACKED_HEARTBEATS: u32 = 5;
+
 #[derive(Debug)]
 pub struct Heartbeat {
     pub(crate) interval: Duration,
     pub(crate) seq_ack: Option<u64>,
     pub(crate) sent_at_ms: Option<u64>,
     pub(crate) ping: Duration,
+    pub(crate) unacked: u32,
     shared_ping: Arc<AtomicU64>,
     next: Instant,
 }
@@ -29,6 +32,7 @@ impl Heartbeat {
             seq_ack,
             sent_at_ms: None,
             ping: Duration::ZERO,
+            unacked: 0,
             shared_ping: Arc::new(AtomicU64::new(0)),
             next: Instant::now() + interval,
         }
@@ -48,6 +52,7 @@ impl Heartbeat {
     }
 
     pub(crate) fn acknowledged(&mut self) {
+        self.unacked = 0;
         if let Some(sent_at) = self.sent_at_ms {
             self.ping = Duration::from_millis(epoch_ms().saturating_sub(sent_at));
             self.shared_ping
@@ -65,6 +70,13 @@ impl Heartbeat {
     }
 
     pub(crate) async fn send<S: Socket>(&mut self, socket: &mut S) -> Result<(), GatewayError> {
+        self.unacked += 1;
+        if self.unacked > MAX_UNACKED_HEARTBEATS {
+            return Err(GatewayError::Protocol(format!(
+                "missed {} consecutive heartbeat acknowledgements",
+                self.unacked - 1
+            )));
+        }
         let now_ms = epoch_ms();
         self.sent_at_ms = Some(now_ms);
         socket.send_text(self.frame_text(now_ms)?).await?;
@@ -80,6 +92,12 @@ impl Heartbeat {
             d: HeartbeatMsg { t: now_ms, seq_ack: acked(self.seq_ack) },
         })
         .map_err(GatewayError::from)
+    }
+
+    #[allow(dead_code)]
+    #[must_use]
+    pub fn unacked(&self) -> u32 {
+        self.unacked
     }
 }
 

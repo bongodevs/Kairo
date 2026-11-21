@@ -114,7 +114,7 @@ impl<S: Socket> super::Connection<S> {
     async fn resume(&mut self, gateway: Gateway<S>) -> Result<(), ConnectionError> {
         let (mut socket, mut heartbeat, pending) = gateway.split();
         heartbeat.inherit_ping(&self.heartbeat);
-        if let Some(reply) = self.session.resumed_announcement()? {
+        for reply in self.session.resumed_announcements()? {
             reply.send(&mut socket).await?;
         }
         self.socket = socket;

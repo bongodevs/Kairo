@@ -104,3 +104,19 @@ fn seal_rejects_short_output() {
     let mut out = [0u8; 12];
     assert!(matches!(cipher.seal(&h, &[0u8; 32], &mut out), Err(CryptoError::Buffer(_))));
 }
+
+#[test]
+fn seal_with_extended_header_preamble_aad() {
+    let mut cipher = cipher(AES_MODE);
+    let mut ext_header = [0u8; 16];
+    ext_header[..12].copy_from_slice(&header());
+    ext_header[0] |= 0x10; // set extension bit
+    ext_header[12..14].copy_from_slice(&0xBEDEu16.to_be_bytes()); // extension profile
+    ext_header[14..16].copy_from_slice(&1u16.to_be_bytes()); // 1 word length
+
+    let payload = [0x42u8; 32];
+    let mut out = vec![0u8; sealed_len(ext_header.len(), payload.len())];
+    let n = cipher.seal(&ext_header, &payload, &mut out).unwrap();
+    assert_eq!(n, sealed_len(16, 32));
+    assert_eq!(&out[..16], &ext_header[..]);
+}

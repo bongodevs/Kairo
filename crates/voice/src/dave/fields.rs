@@ -24,14 +24,18 @@ pub(super) fn field_u64(d: &Value, key: &str) -> u64 {
     d.get(key).and_then(Value::as_u64).unwrap_or(0)
 }
 
+pub(crate) fn parse_snowflake(v: &Value) -> Option<u64> {
+    v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+}
+
 pub(super) fn snowflake(d: &Value, key: &str) -> Option<u64> {
-    d.get(key).and_then(Value::as_str).and_then(|value| value.parse().ok())
+    d.get(key).and_then(parse_snowflake)
 }
 
 pub(super) fn track_clients(d: &Value, recognized: &mut HashSet<u64>, add: bool) {
     if let Some(ids) = d.get("user_ids").and_then(Value::as_array) {
         for id in ids {
-            if let Some(user_id) = id.as_str().and_then(|value| value.parse().ok()) {
+            if let Some(user_id) = parse_snowflake(id) {
                 track_one(recognized, user_id, add);
             }
         }

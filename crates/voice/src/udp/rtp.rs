@@ -1,4 +1,6 @@
 pub const RTP_HEADER_LEN: usize = 12;
+pub const RTP_EXTENSION_PREAMBLE_LEN: usize = 4;
+pub const EXTENSION_PROFILE_ONE_BYTE: u16 = 0xBEDE;
 pub const OPUS_PAYLOAD_TYPE: u8 = 120;
 pub const TIMESTAMP_INCREMENT: u32 = 960;
 
@@ -15,6 +17,11 @@ pub fn write_header(
     out[2..4].copy_from_slice(&seq.to_be_bytes());
     out[4..8].copy_from_slice(&timestamp.to_be_bytes());
     out[8..12].copy_from_slice(&ssrc.to_be_bytes());
+}
+
+pub fn write_extension_preamble(out: &mut [u8; RTP_EXTENSION_PREAMBLE_LEN], words_len: u16) {
+    out[0..2].copy_from_slice(&EXTENSION_PROFILE_ONE_BYTE.to_be_bytes());
+    out[2..4].copy_from_slice(&words_len.to_be_bytes());
 }
 
 #[derive(Debug)]
