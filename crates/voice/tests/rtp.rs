@@ -70,3 +70,11 @@ fn a_new_ssrc_keeps_audio_time() {
         "a fresh transport does not restart the track timeline"
     );
 }
+
+#[test]
+fn extension_preamble_is_rfc5285_one_byte() {
+    let mut preamble = [0u8; RTP_EXTENSION_PREAMBLE_LEN];
+    write_extension_preamble(&mut preamble, 2);
+    assert_eq!(&preamble[0..2], &[0xbe, 0xde]);
+    assert_eq!(u16::from_be_bytes(preamble[2..4].try_into().unwrap()), 2);
+}

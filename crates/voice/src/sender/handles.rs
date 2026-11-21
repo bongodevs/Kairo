@@ -12,6 +12,7 @@ pub const SPEAKING_PRIORITY: u8 = 4;
 pub(crate) enum Command {
     Speak(u8),
     Produce,
+    Deafen(bool),
     Close { code: u16, reason: &'static str },
 }
 
@@ -26,8 +27,23 @@ pub struct Frames {
 }
 
 #[derive(Clone)]
+pub struct Deafen {
+    pub(super) commands: mpsc::Sender<Command>,
+}
+
+#[derive(Clone)]
 pub struct Lifecycle {
     pub(super) commands: mpsc::Sender<Command>,
+}
+
+impl Deafen {
+    pub(crate) fn new(commands: mpsc::Sender<Command>) -> Self {
+        Self { commands }
+    }
+
+    pub async fn set(&self, deafen: bool) -> Result<(), ConnectionError> {
+        self.commands.send(Command::Deafen(deafen)).await.map_err(|_| ConnectionError::Stopped)
+    }
 }
 
 impl Speaking {

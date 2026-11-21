@@ -30,6 +30,26 @@ fn ping_handle_survives_heartbeat_replacement() {
     assert_eq!(ping.millis(), replacement.ping_handle().millis());
 }
 
+#[tokio::test]
+async fn heartbeat_tracks_unacked_and_errors_after_threshold() {
+    let mut heartbeat = Heartbeat::new(std::time::Duration::from_millis(100), None);
+    assert_eq!(heartbeat.unacked(), 0);
+
+    let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut socket = ChannelSocket { rx, sent: Vec::new(), closed: None };
+
+    for i in 1..=crate::gateway::heartbeat::MAX_UNACKED_HEARTBEATS {
+        heartbeat.send(&mut socket).await.unwrap();
+        assert_eq!(heartbeat.unacked(), i);
+    }
+
+    let err = heartbeat.send(&mut socket).await.unwrap_err();
+    assert!(err.to_string().contains("missed 5 consecutive heartbeat"));
+
+    heartbeat.acknowledged();
+    assert_eq!(heartbeat.unacked(), 0);
+}
+
 /// A control queue that is already closed: these tests exercise the socket side only.
 fn no_controls() -> mpsc::Receiver<()> {
     let (tx, rx) = mpsc::channel(1);

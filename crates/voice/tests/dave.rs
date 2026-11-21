@@ -378,3 +378,25 @@ fn mutation_test_dave_frame_handler_never_panics_or_hangs() {
     );
     assert!(deep_pct > 20.0, "Expected > 20% deep path reach, got {deep_pct:.2}%");
 }
+
+#[test]
+fn numeric_snowflakes_are_tracked_in_recognized_roster() {
+    let mut dave = DaveHandler::new(1, 2);
+    assert_eq!(dave.recognized_ids(), vec![1]);
+
+    // Handle OP_CLIENTS_CONNECT with mixed numeric and string IDs
+    dave.handle(&json_event(OP_CLIENTS_CONNECT, json!({ "user_ids": [1001u64, "1002"] })));
+    let mut ids = dave.recognized_ids();
+    ids.sort_unstable();
+    assert_eq!(ids, vec![1, 1001, 1002]);
+
+    // Handle OP_CLIENT_DISCONNECT with numeric ID
+    dave.handle(&json_event(OP_CLIENT_DISCONNECT, json!({ "user_id": 1001u64 })));
+    let mut ids = dave.recognized_ids();
+    ids.sort_unstable();
+    assert_eq!(ids, vec![1, 1002]);
+
+    // Handle OP_CLIENT_DISCONNECT with string ID
+    dave.handle(&json_event(OP_CLIENT_DISCONNECT, json!({ "user_id": "1002" })));
+    assert_eq!(dave.recognized_ids(), vec![1]);
+}

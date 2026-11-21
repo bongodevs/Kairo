@@ -18,7 +18,8 @@ use crate::gateway::{
     heartbeat_loop_with_pending,
 };
 use crate::sender::{
-    COMMAND_QUEUE, Command, FrameSource, FrameStats, Frames, Lifecycle, Media, NoFrames, Speaking,
+    COMMAND_QUEUE, Command, Deafen, FrameSource, FrameStats, Frames, Lifecycle, Media, NoFrames,
+    Speaking,
 };
 
 pub struct Connection<S> {
@@ -78,6 +79,10 @@ impl<S> Connection<S> {
         Frames::new(self.commands.clone())
     }
 
+    pub fn deafen(&self) -> Deafen {
+        Deafen::new(self.commands.clone())
+    }
+
     pub fn lifecycle(&self) -> Lifecycle {
         Lifecycle::new(self.commands.clone())
     }
@@ -118,7 +123,13 @@ impl<S: Socket> Connection<S> {
         Ok(Self {
             socket,
             heartbeat,
-            session: Session::new(target, path.mode, path.ssrc, config.send_speaking_stop),
+            session: Session::new(
+                target,
+                path.mode,
+                path.ssrc,
+                config.send_speaking_stop,
+                config.deafened,
+            ),
             media: Media::new(path.ssrc),
             udp: path.udp,
             local: path.local,

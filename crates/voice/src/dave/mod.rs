@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use davey::DaveSession;
 use serde_json::Value;
-mod fields;
+pub(crate) mod fields;
 mod handler;
 mod session;
 

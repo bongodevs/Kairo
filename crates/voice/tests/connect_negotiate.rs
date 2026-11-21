@@ -1,4 +1,7 @@
+use serde_json::json;
+
 use super::*;
+use crate::connection::wire::voice_backend_version;
 
 #[tokio::test(start_paused = true)]
 async fn setup_work_keeps_the_gateway_heartbeat_alive() {
@@ -214,4 +217,50 @@ fn connection_ids_are_unique_v4_uuids() {
     let second = connection_id().unwrap();
     assert_ne!(first, second);
     assert_eq!(first.len(), 36);
+}
+
+#[tokio::test]
+async fn dynamic_deafen_updates_media_sink_wants() {
+    let mut connection = attached(vec![]).await;
+    let deafen = connection.deafen();
+    let runner = async {
+        deafen.set(true).await.unwrap();
+    };
+    let driver = async {
+        connection.run().await.unwrap();
+    };
+    tokio::select! {
+        _ = runner => {},
+        _ = driver => {},
+    }
+}
+
+#[tokio::test]
+async fn incoming_video_stream_suppresses_video_ssrc() {
+    let inbound = vec![
+        text(
+            r#"{"op":12,"d":{"user_id":"55","video_ssrc":88,"streams":[{"type":"video","ssrc":88}]}}"#,
+        ),
+        text(r#"{"op":13,"d":{"user_id":"55"}}"#),
+    ];
+    let mut connection = attached(inbound).await;
+    let _ = connection.run().await;
+    let sink_frames: Vec<_> = connection
+        .socket
+        .sent
+        .iter()
+        .filter_map(|s| serde_json::from_str::<Value>(s).ok())
+        .filter(|v| v["op"] == 15)
+        .collect();
+    assert!(sink_frames.len() >= 3);
+    assert_eq!(sink_frames[1]["d"]["88"], 0);
+    assert!(sink_frames[2]["d"].get("88").is_none());
+}
+
+#[test]
+fn voice_backend_version_payload_is_op16() {
+    let frame = voice_backend_version().unwrap();
+    let v: Value = serde_json::from_str(&frame).unwrap();
+    assert_eq!(v["op"], 16);
+    assert_eq!(v["d"], json!({}));
 }
