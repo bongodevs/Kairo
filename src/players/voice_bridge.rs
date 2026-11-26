@@ -63,19 +63,25 @@ impl VoiceConnection {
                 loop {
                     tokio::select! {
                         result = &mut run => {
-                            match result {
-                                Ok(disconnect) => {
-                                    log_voice_closed(&session_id, guild_id, &disconnect);
-                                    if let Some(message) = websocket_closed_message(guild_id, &disconnect) {
-                                        sessions.send_lifecycle(&session_id, message).await;
+                            let disconnect = match result {
+                                Ok(disconnect) => disconnect,
+                                Err(error) => {
+                                    tracing::warn!(
+                                        session_id = %session_id,
+                                        guild_id = %guild_id,
+                                        %error,
+                                        "voice connection failed"
+                                    );
+                                    voice::Disconnect {
+                                        code: 1006,
+                                        reason: error.to_string(),
+                                        by_remote: true,
                                     }
                                 }
-                                Err(error) => tracing::warn!(
-                                    session_id = %session_id,
-                                    guild_id = %guild_id,
-                                    %error,
-                                    "voice connection failed"
-                                ),
+                            };
+                            log_voice_closed(&session_id, guild_id, &disconnect);
+                            if let Some(message) = websocket_closed_message(guild_id, &disconnect) {
+                                sessions.send_lifecycle(&session_id, message).await;
                             }
                             break;
                         }

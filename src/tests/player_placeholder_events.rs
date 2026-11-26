@@ -129,3 +129,37 @@ async fn the_end_of_generated_silence_is_one_common_exception() {
     assert!(!events.iter().any(|event| event["type"] == "TrackEndEvent"));
     assert!(!events.iter().any(|event| event["type"] == "TrackStuckEvent"));
 }
+
+#[tokio::test]
+async fn replacing_or_stopping_placeholder_emits_track_end() {
+    let (store, mut messages) = store_with_sink();
+    let mut sources = Sources::new();
+    sources.register(SilenceSource).expect("silence source");
+    let player = store
+        .create_player("session", GuildId::new(42), sources, codecs(), PlayerConfig::default())
+        .expect("create player")
+        .expect("session");
+    let _frames = player.take_frame_consumer().expect("frame consumer");
+
+    let silence = track();
+    player.player().play(silence.make_clone(), false).await.expect("play");
+    player.mark_placeholder(&silence);
+
+    // Wait until track start is processed
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // Stopping the placeholder track should emit TrackEndEvent with reason "stopped"
+    player.player().stop().await.expect("stop");
+
+    let mut events = Vec::new();
+    while let Ok(Some(message)) = timeout(Duration::from_millis(500), messages.recv()).await {
+        events.push(serde_json::from_str::<serde_json::Value>(&message).expect("event JSON"));
+    }
+    player.shutdown().await.expect("shutdown");
+
+    let starts: Vec<_> = events.iter().filter(|event| event["type"] == "TrackStartEvent").collect();
+    let ends: Vec<_> = events.iter().filter(|event| event["type"] == "TrackEndEvent").collect();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0]["reason"], "stopped");
+}

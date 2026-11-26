@@ -118,7 +118,7 @@ async fn player_update_frame(player: &PlayerEntry) -> Option<(bool, String)> {
     Some((active, message))
 }
 
-fn encode_player_update(
+pub(super) fn encode_player_update(
     guild_id: GuildId,
     position: Millis,
     connected: bool,

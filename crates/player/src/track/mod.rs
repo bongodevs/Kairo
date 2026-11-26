@@ -211,7 +211,7 @@ impl PlayerOwner {
                 Ok(())
             }
             WorkerEnd::Failed { state, error, end_queued } => {
-                let reason = failure_reason(&state);
+                let reason = failure_reason(state.has_received_frames());
                 self.emit_exception(&error).await;
                 if end_queued {
                     self.playback = Playback::Draining { state: Box::new(state), reason };
@@ -233,7 +233,7 @@ impl PlayerOwner {
         state: WorkerState,
         error: PlayerError,
     ) -> PlayerError {
-        let reason = failure_reason(&state);
+        let reason = failure_reason(state.has_received_frames());
         self.emit_exception(&error).await;
         let _ = self.finish_track(state, reason).await;
         error
@@ -254,7 +254,7 @@ impl PlayerOwner {
     async fn state_and_reason(&mut self, end: WorkerEnd) -> (WorkerState, TrackEndReason) {
         match end {
             WorkerEnd::Failed { state, error, .. } => {
-                let reason = failure_reason(&state);
+                let reason = failure_reason(state.has_received_frames());
                 self.emit_exception(&error).await;
                 (state, reason)
             }
@@ -301,14 +301,10 @@ impl PlayerOwner {
     }
 
     fn failure_reason(&self) -> TrackEndReason {
-        if self.buffer.has_received_frames() {
-            TrackEndReason::Finished
-        } else {
-            TrackEndReason::LoadFailed
-        }
+        failure_reason(self.buffer.has_received_frames())
     }
 }
 
-fn failure_reason(state: &WorkerState) -> TrackEndReason {
-    if state.has_received_frames() { TrackEndReason::Finished } else { TrackEndReason::LoadFailed }
+fn failure_reason(has_received_frames: bool) -> TrackEndReason {
+    if has_received_frames { TrackEndReason::Finished } else { TrackEndReason::LoadFailed }
 }
