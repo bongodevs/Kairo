@@ -6,7 +6,7 @@ use player::playback::{ExceptionSeverity, PlayerEvent, PlayerEvents, TrackEndRea
 use player::track::TrackSnapshot;
 use player::track::codec::TrackCodecs;
 
-use super::messages::player_update_message;
+use super::messages::{encode_player_update, player_update_message};
 use super::registry::PlayerEntry;
 use crate::session::SessionStore;
 use crate::tracks::encode_snapshot;
@@ -46,13 +46,13 @@ async fn run_events(
                         if matches!(reason, TrackEndReason::Crossfade | TrackEndReason::Gapless) {
                             current.set_next_track(None);
                         }
-                        store.set_player_playing(&session_id, guild_id, false);
-                        if matches!(reason, TrackEndReason::Finished | TrackEndReason::LoadFailed)
-                            && let Some(message) = placeholder_exception(track, guild_id, &codecs)
-                        {
-                            store.send_lifecycle(&session_id, message).await;
+                        if matches!(reason, TrackEndReason::Finished | TrackEndReason::LoadFailed) {
+                            store.set_player_playing(&session_id, guild_id, false);
+                            if let Some(message) = placeholder_exception(track, guild_id, &codecs) {
+                                store.send_lifecycle(&session_id, message).await;
+                            }
+                            continue;
                         }
-                        continue;
                     }
                 }
                 PlayerEvent::TrackException { track, .. }
@@ -64,10 +64,7 @@ async fn run_events(
                 _ => {}
             }
         }
-        let Some(message) = event_message(&event, guild_id, &codecs) else {
-            continue;
-        };
-        match event {
+        match &event {
             PlayerEvent::TrackStart { track } => {
                 if let Some(current) = &current {
                     current.promote_placeholder(track.reference());
@@ -75,41 +72,47 @@ async fn run_events(
                         crate::players::resume::start(current);
                     }
                 }
-                store.send_lifecycle(&session_id, message).await;
+            }
+            PlayerEvent::TrackEnd { reason, .. } => {
+                if matches!(reason, TrackEndReason::Crossfade | TrackEndReason::Gapless) {
+                    if let Some(player) = player.upgrade() {
+                        player.set_next_track(None);
+                    }
+                } else {
+                    store.set_player_playing(&session_id, guild_id, false);
+                }
+            }
+            _ => {}
+        }
+        if let Some(message) = event_message(&event, guild_id, &codecs) {
+            store.send_lifecycle(&session_id, message).await;
+        }
+        match event {
+            PlayerEvent::TrackStart { .. } => {
                 if let Some(player) = player.upgrade() {
-                    let playing = player
-                        .player()
-                        .state()
-                        .await
-                        .is_ok_and(|state| state.track.is_some() && !state.paused);
+                    let state = player.player().state().await.ok();
+                    let playing =
+                        state.as_ref().is_some_and(|state| state.track.is_some() && !state.paused);
                     store.set_player_playing(&session_id, guild_id, playing);
                     player.notify_voice_frames().await;
-                    if let Some(update) = player_update_message(&player).await {
-                        store.send_update(&session_id, guild_id, update);
+                    if let Some(state) = state {
+                        let (connected, ping) = player.connection_state();
+                        if let Some(update) =
+                            encode_player_update(guild_id, state.position, connected, ping)
+                        {
+                            store.send_update(&session_id, guild_id, update);
+                        }
                     }
                 }
             }
-            PlayerEvent::TrackEnd { reason, .. } => {
-                if matches!(reason, TrackEndReason::Crossfade | TrackEndReason::Gapless)
-                    && let Some(player) = player.upgrade()
-                {
-                    player.set_next_track(None);
-                }
-                store.set_player_playing(&session_id, guild_id, false);
-                store.send_lifecycle(&session_id, message).await;
-            }
             PlayerEvent::TrackStuck { .. } => {
-                store.send_lifecycle(&session_id, message).await;
                 if let Some(player) = player.upgrade()
                     && let Some(update) = player_update_message(&player).await
                 {
                     store.send_update(&session_id, guild_id, update);
                 }
             }
-            PlayerEvent::TrackException { .. } => {
-                store.send_lifecycle(&session_id, message).await;
-            }
-            PlayerEvent::Paused { .. } | PlayerEvent::Resumed { .. } => {}
+            _ => {}
         }
     }
 }

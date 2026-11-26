@@ -97,13 +97,13 @@ pub(super) struct Resume {
     pub(super) track: Track,
 }
 
-/// Delays before each attempt while the placeholder plays.
+/// Delays before each attempt while the placeholder plays. Cumulative: 3s, 6s, 12s, 24s, 30s.
 const RETRY_DELAYS: [Duration; 5] = [
+    Duration::from_secs(3),
     Duration::from_secs(3),
     Duration::from_secs(6),
     Duration::from_secs(12),
-    Duration::from_secs(24),
-    Duration::from_secs(30),
+    Duration::from_secs(6),
 ];
 
 /// Claim the one pending retry and run it in the background.
