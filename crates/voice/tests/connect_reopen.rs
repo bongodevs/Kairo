@@ -167,3 +167,135 @@ async fn a_retryable_close_reopens_the_gateway_and_keeps_the_session() {
         "a successful resume sends only op 7, not backend/select/video/speaking"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn rebind_resets_dave_state_for_fresh_session() {
+    let voice = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server = voice.local_addr().unwrap();
+    let (second, queue) = mpsc::channel(8);
+    let (dialled, mut saw) = mpsc::channel(4);
+    let key = session_description(1, &[0x5au8; KEY_LEN], XCHACHA_MODE);
+    let mut network = Reconnects {
+        server,
+        next: VecDeque::from([(42u32, false, Vec::new(), queue)]),
+        dialled,
+        intros: Vec::new(),
+    };
+    let (mut connection, gateway) = driven(server).await;
+    gateway.send(text(&key)).await.expect("pump input");
+    tokio::task::yield_now().await;
+
+    gateway.send(Inbound::Closed(4006, "session invalid".to_owned())).await.expect("pump input");
+    let driver = tokio::spawn(async move {
+        let closing = connection.pump_retrying(&mut NoFrames, &mut network).await;
+        (closing, connection.session.dave.protocol_version())
+    });
+
+    saw.recv().await.expect("second gateway dialled");
+    tokio::task::yield_now().await;
+    second.send(Inbound::Closed(1000, "done".to_owned())).await.expect("pump input");
+
+    let (closing, dave_version_after_rebind) = driver.await.expect("driver finishes");
+    assert_eq!(closing.expect("clean remote close"), Disconnect::remote(1000, "done"));
+    assert_eq!(
+        dave_version_after_rebind, 0,
+        "rebind starts a fresh voice session and must reset DAVE protocol state"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn rebind_restarts_frame_pacing_after_session_description() {
+    let voice = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server = voice.local_addr().unwrap();
+    let (second, queue) = mpsc::channel(8);
+    let (dialled, mut saw) = mpsc::channel(4);
+    let key = session_description(0, &[0x5au8; KEY_LEN], XCHACHA_MODE);
+    let mut network = Reconnects {
+        server,
+        next: VecDeque::from([(42u32, false, vec![text(&key)], queue)]),
+        dialled,
+        intros: Vec::new(),
+    };
+    let (mut connection, gateway) = driven(server).await;
+    gateway.send(text(&key)).await.expect("pump input");
+    tokio::task::yield_now().await;
+    let frames = connection.frames();
+    let speaking = connection.speaking();
+    speaking.set(SPEAKING_MICROPHONE).await.expect("live");
+    frames.notify().await.expect("live");
+    let mut source = Scripted::new((0..6).map(|n| Some(vec![0xa1u8; 4 + n])));
+    let driver =
+        tokio::spawn(async move { connection.pump_retrying(&mut source, &mut network).await });
+
+    pace(2).await;
+    let before = read_datagrams(&voice);
+    assert_eq!(before.len(), 2, "two frames sent before session invalidation");
+
+    gateway.send(Inbound::Closed(4006, "session invalid".to_owned())).await.expect("pump input");
+    saw.recv().await.expect("second gateway dialled");
+
+    tokio::task::yield_now().await;
+    pace(3).await;
+    let after = read_datagrams(&voice);
+    assert!(
+        !after.is_empty(),
+        "audio frames must resume flowing after rebind + OP_SESSION_DESCRIPTION"
+    );
+
+    second.send(Inbound::Closed(1000, "done".to_owned())).await.expect("pump input");
+    let _ = driver.await.expect("driver finishes");
+}
+
+#[tokio::test(start_paused = true)]
+async fn rebind_syncs_runtime_deafen_and_clears_unwanted_video_ssrcs() {
+    let voice = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server = voice.local_addr().unwrap();
+    let (second, queue) = mpsc::channel(8);
+    let (dialled, mut saw) = mpsc::channel(4);
+    let key = session_description(0, &[0x5au8; KEY_LEN], XCHACHA_MODE);
+    let mut network = Reconnects {
+        server,
+        next: VecDeque::from([(42u32, false, Vec::new(), queue)]),
+        dialled,
+        intros: Vec::new(),
+    };
+    let (mut connection, gateway) = driven(server).await;
+    gateway.send(text(&key)).await.expect("pump input");
+    gateway
+        .send(text(r#"{"op":12,"d":{"user_id":"55","audio_ssrc":9,"video_ssrc":777}}"#))
+        .await
+        .expect("pump input");
+    let deafen = connection.deafen();
+    deafen.set(true).await.expect("live");
+
+    let driver = tokio::spawn(async move {
+        let closing = connection.pump_retrying(&mut NoFrames, &mut network).await;
+        (closing, connection.socket.sent)
+    });
+
+    tokio::task::yield_now().await;
+    gateway.send(Inbound::Closed(4006, "session invalid".to_owned())).await.expect("pump input");
+    saw.recv().await.expect("second gateway dialled");
+    tokio::task::yield_now().await;
+    deafen.set(false).await.expect("live after rebind");
+    tokio::task::yield_now().await;
+    second.send(Inbound::Closed(1000, "done".to_owned())).await.expect("pump input");
+
+    let (closing, sent) = driver.await.expect("driver finishes");
+    assert_eq!(closing.expect("clean close"), Disconnect::remote(1000, "done"));
+    let sink_wants_msgs: Vec<Value> = sent
+        .iter()
+        .filter_map(|s| serde_json::from_str::<Value>(s).ok())
+        .filter(|v| v["op"] == 15)
+        .collect();
+    assert!(
+        sink_wants_msgs.iter().any(|v| v["d"] == serde_json::json!({ "any": 0 })),
+        "rebind should emit OP_MEDIA_SINK_WANTS {{any: 0}}; got {sink_wants_msgs:?}"
+    );
+    let last_sink = sink_wants_msgs.last().expect("at least one op 15");
+    assert_eq!(
+        last_sink["d"],
+        serde_json::json!({ "any": 100 }),
+        "unwanted_video_ssrcs from old session must be cleared on rebind; got {sink_wants_msgs:?}"
+    );
+}

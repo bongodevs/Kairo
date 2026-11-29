@@ -5,8 +5,8 @@ use tokio::sync::mpsc;
 use super::disconnect::Disconnect;
 use super::error::ConnectionError;
 use super::path::{Path, transport};
-use super::session::{Phase, Session};
-use super::wire::{initial_speaking, select_protocol, video_announcement};
+use super::session::Session;
+use super::wire::{initial_speaking, select_protocol, sink_wants, video_announcement};
 use crate::config::VoiceConfig;
 use crate::gateway::{
     Gateway, GatewayError, GatewaySocket, Intro, Opening, Socket, VoiceTarget, acked,
@@ -97,15 +97,18 @@ impl<S: Socket> super::Connection<S> {
         socket.send_text(select_protocol(&path)?).await?;
         socket.send_text(initial_speaking(path.ssrc)?).await?;
         socket.send_text(video_announcement(path.ssrc)?).await?;
+        if self.session.needs_deafen_sync(self.config.deafened) {
+            socket.send_text(sink_wants(self.session.deafened, std::iter::empty())?).await?;
+        }
         self.socket = socket;
         self.heartbeat = heartbeat;
         self.pending.extend(pending);
-        self.session.retry.saw_ready();
-        self.session.mode = path.mode;
-        self.session.ssrc = path.ssrc;
-        self.session.cipher = None;
-        self.session.phase = Phase::AwaitingSession;
+        self.session.rebind(&self.target, path.mode, path.ssrc);
+        let was_armed = self.media.pacing.deadline().is_some();
         self.media.rebind(path.ssrc);
+        if was_armed {
+            self.media.pacing.arm();
+        }
         self.udp = path.udp;
         self.local = path.local;
         Ok(())
