@@ -71,6 +71,7 @@ pub(crate) struct PlayerEntry {
     playing: AtomicBool,
     ping: Arc<AtomicI64>,
     voice_connection: AsyncMutex<Option<VoiceConnection>>,
+    voice_connect: AsyncMutex<()>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -111,6 +112,7 @@ impl PlayerEntry {
             playing: AtomicBool::new(false),
             ping: Arc::new(AtomicI64::new(-1)),
             voice_connection: AsyncMutex::new(None),
+            voice_connect: AsyncMutex::new(()),
         }))
     }
 
@@ -230,6 +232,7 @@ impl PlayerEntry {
         session_id: String,
         connect_timeout: std::time::Duration,
     ) -> Result<bool, String> {
+        let _connect_guard = self.voice_connect.lock().await;
         if self.voice() == voice && self.connected.load(Ordering::Acquire) {
             return Ok(false);
         }
@@ -278,6 +281,7 @@ impl PlayerEntry {
                 *locked(&self.frames) = Some(*frames);
                 self.connected.store(false, Ordering::Release);
                 self.ping.store(-1, Ordering::Release);
+                self.set_voice(VoiceState::default());
                 Err(error)
             }
         }
@@ -303,6 +307,7 @@ impl PlayerEntry {
     }
 
     pub(crate) async fn shutdown(&self) -> Result<(), PlayerError> {
+        let _connect_guard = self.voice_connect.lock().await;
         let connection = self.voice_connection.lock().await.take();
         if let Some(connection) = connection
             && let Some(frames) = connection.close().await

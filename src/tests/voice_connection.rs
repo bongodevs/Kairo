@@ -152,3 +152,148 @@ async fn a_player_voice_connection_is_reported_and_closed_through_the_rest_route
     let missing = request(address, "GET", "/v4/sessions/session/players/42", AUTH, None).await;
     assert_eq!(missing.status, 404);
 }
+
+#[tokio::test]
+async fn concurrent_voice_patches_for_same_player_fail_with_500() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::net::{TcpListener, UdpSocket};
+    use tokio_tungstenite::accept_async;
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    async fn spawn_voice_host(delay_before_ready_ms: u64) -> String {
+        let udp = UdpSocket::bind("127.0.0.1:0").await.expect("bind udp");
+        let udp_port = udp.local_addr().expect("udp addr").port();
+        tokio::spawn(async move {
+            let mut packet = [0u8; 74];
+            if let Ok((74, from)) = udp.recv_from(&mut packet).await {
+                packet[0..2].copy_from_slice(&[0, 2]);
+                let ip = from.ip().to_string();
+                packet[8..8 + ip.len()].copy_from_slice(ip.as_bytes());
+                packet[72..74].copy_from_slice(&from.port().to_be_bytes());
+                let _ = udp.send_to(&packet, from).await;
+            }
+        });
+
+        let tcp = TcpListener::bind("127.0.0.1:0").await.expect("bind gateway");
+        let port = tcp.local_addr().expect("gateway addr").port();
+        tokio::spawn(async move {
+            let (stream, _) = tcp.accept().await.expect("accept");
+            let mut ws = accept_async(stream).await.expect("ws accept");
+            let _ =
+                ws.send(Message::Text(r#"{"op":8,"d":{"heartbeat_interval":45000}}"#.into())).await;
+            let _ = ws.next().await;
+            if delay_before_ready_ms > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay_before_ready_ms)).await;
+            }
+            let _ = ws
+                .send(Message::Text(
+                    format!(
+                        r#"{{"op":2,"seq":1,"d":{{"ip":"127.0.0.1","port":{udp_port},"ssrc":1234,"modes":["aead_xchacha20_poly1305_rtpsize"]}}}}"#
+                    )
+                    .into(),
+                ))
+                .await;
+            for _ in 0..5 {
+                if let Some(Ok(Message::Text(txt))) = ws.next().await
+                    && txt.contains("\"op\":1")
+                {
+                    let key = vec![0x5au8; 32];
+                    let _ = ws
+                        .send(Message::Text(
+                            format!(
+                                r#"{{"op":4,"seq":2,"d":{{"mode":"aead_xchacha20_poly1305_rtpsize","secret_key":{},"audio_codec":"opus","dave_protocol_version":0}}}}"#,
+                                serde_json::to_string(&key).unwrap()
+                            )
+                            .into(),
+                        ))
+                        .await;
+                    break;
+                }
+            }
+            while let Some(Ok(_)) = ws.next().await {}
+        });
+        format!("plaintext://127.0.0.1:{port}")
+    }
+
+    let address = spawn_server(app_state(Some("letmein"))).await;
+    let mut req = format!("ws://{address}/v4/websocket").into_client_request().expect("ws req");
+    req.headers_mut().insert("Authorization", "letmein".parse().unwrap());
+    req.headers_mut().insert("User-Id", "123".parse().unwrap());
+    req.headers_mut().insert("Client-Name", "kairo-test/1.0".parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.expect("ws connect");
+    let Some(Ok(Message::Text(ready_txt))) = ws.next().await else {
+        panic!("expected ready message");
+    };
+    let ready: serde_json::Value = serde_json::from_str(&ready_txt).expect("ready json");
+    let session_id = ready["sessionId"].as_str().expect("sessionId").to_owned();
+
+    let ep1 = spawn_voice_host(80).await;
+    let ep2 = spawn_voice_host(0).await;
+    let path = format!("/v4/sessions/{session_id}/players/42");
+    let body1 = format!(
+        r#"{{"voice":{{"token":"t1","endpoint":"{ep1}","sessionId":"s1","channelId":"100"}}}}"#
+    );
+    let body2 = format!(
+        r#"{{"voice":{{"token":"t2","endpoint":"{ep2}","sessionId":"s2","channelId":"200"}}}}"#
+    );
+
+    let (r1, r2) =
+        tokio::join!(request(address, "PATCH", &path, Some("letmein"), Some(&body1)), async {
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+            request(address, "PATCH", &path, Some("letmein"), Some(&body2)).await
+        });
+    assert_eq!(r1.status, 200, "first patch failed: {} {}", r1.status, r1.body);
+    assert_eq!(r2.status, 200, "second concurrent patch failed: {} {}", r2.status, r2.body);
+}
+
+#[tokio::test]
+async fn failed_reconnect_clears_stale_voice_state() {
+    let udp = UdpSocket::bind("127.0.0.1:0").await.expect("voice udp");
+    let voice_port = udp.local_addr().expect("voice udp address").port();
+    let _discovery = tokio::spawn(answer_discovery(udp));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("voice gateway");
+    let gateway_port = listener.local_addr().expect("voice gateway address").port();
+    let _gateway = tokio::spawn(fake_gateway(listener, voice_port));
+
+    let state = app_state(AUTH);
+    state.sessions.reserve_for("session", 123);
+    let address = spawn_server(state).await;
+
+    let first_body = serde_json::json!({
+        "voice": {
+            "token": "voice-token",
+            "endpoint": format!("plaintext://127.0.0.1:{gateway_port}"),
+            "sessionId": "voice-session",
+            "channelId": "456"
+        }
+    })
+    .to_string();
+    let first =
+        request(address, "PATCH", "/v4/sessions/session/players/42", AUTH, Some(&first_body)).await;
+    assert_eq!(first.status, 200, "{}", first.body);
+
+    let bad_body = serde_json::json!({
+        "voice": {
+            "token": "new-token",
+            "endpoint": "plaintext://127.0.0.1:9",
+            "sessionId": "new-session",
+            "channelId": "789"
+        }
+    })
+    .to_string();
+    let failed =
+        request(address, "PATCH", "/v4/sessions/session/players/42", AUTH, Some(&bad_body)).await;
+    assert_eq!(failed.status, 500);
+
+    let player = request(address, "GET", "/v4/sessions/session/players/42", AUTH, None).await;
+    assert_eq!(player.status, 200, "{}", player.body);
+    let body = json(&player.body);
+    assert_eq!(body["state"]["connected"], false);
+    assert_eq!(body["state"]["ping"], -1);
+    assert_eq!(body["voice"]["token"], "");
+    assert_eq!(body["voice"]["endpoint"], "");
+    assert_eq!(body["voice"]["sessionId"], "");
+    assert!(body["voice"]["channelId"].is_null());
+}
