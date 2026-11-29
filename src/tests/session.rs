@@ -79,9 +79,11 @@ async fn patch_enables_resume_on_a_live_session() {
 #[tokio::test]
 async fn patch_on_an_unknown_session_is_not_found() {
     let (addr, _store) = spawn(Some("letmein")).await;
-    let (status, _body) =
+    let (status, body) =
         patch(addr, "/v4/sessions/does-not-exist", "{\"resuming\":true}", "letmein").await;
     assert_eq!(status, 404);
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json["message"], "Session not found");
 }
 
 #[tokio::test]

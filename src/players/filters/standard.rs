@@ -52,8 +52,9 @@ impl FiltersUpdate {
         let cutoff_low_pass = plugin::<Pass>(&self.plugin_filters, "low-pass")?;
         let normalization = plugin::<Normalization>(&self.plugin_filters, "normalization")?;
         let echo = plugin::<Echo>(&self.plugin_filters, "echo")?;
-        self.plugin_filters.retain(|name, _| {
-            matches!(name.as_str(), "high-pass" | "low-pass" | "normalization" | "echo")
+        self.plugin_filters.retain(|name, value| {
+            !value.is_null()
+                && matches!(name.as_str(), "high-pass" | "low-pass" | "normalization" | "echo")
         });
         let wire = serde_json::to_value(&self)
             .ok()
@@ -110,12 +111,12 @@ fn plugin<T>(values: &Map<String, Value>, name: &str) -> Result<Option<T>, Strin
 where
     T: for<'de> Deserialize<'de>,
 {
-    values
-        .get(name)
-        .cloned()
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|error| format!("invalid {name} filter: {error}"))
+    match values.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => serde_json::from_value(value.clone())
+            .map(Some)
+            .map_err(|error| format!("invalid {name} filter: {error}")),
+    }
 }
 
 #[cfg(test)]

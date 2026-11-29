@@ -339,7 +339,7 @@ impl RoutePlanner {
                     rotate_index: self.rotate_index.load(Ordering::Acquire).to_string(),
                     ip_index: index.to_string(),
                     current_address: current
-                        .map_or_else(|| String::from("null"), |a| a.to_string()),
+                        .map_or_else(|| String::from("null"), |a| format!("/{a}")),
                 })
             }
             Strategy::LoadBalance => Details::Balancing(BalancingIpDetails {
@@ -426,13 +426,31 @@ impl RoutePlanner {
     }
 
     fn rotating_nano_address(&self) -> Option<IpAddr> {
-        let block = u128::from(self.block_index.load(Ordering::Acquire));
-        let index = block.wrapping_mul(BLOCK64).wrapping_add(self.block_offset());
-        if let Some(address) = self.block.address_at(index) {
-            return Some(address);
+        self.select_rotating_nano_address(self.block_offset())
+    }
+
+    fn select_rotating_nano_address(&self, offset: u128) -> Option<IpAddr> {
+        let limit = self.excluded.len() + locked(&self.failing).len() + 1;
+        let time_offset = offset % BLOCK64;
+        for step in 0..limit {
+            if step > 0 && step % 128 == 0 {
+                self.block_index.fetch_add(1, Ordering::AcqRel);
+            }
+            let block = u128::from(self.block_index.load(Ordering::Acquire));
+            let candidate_offset = time_offset.saturating_add(step as u128) % BLOCK64;
+            let index = block.wrapping_mul(BLOCK64).wrapping_add(candidate_offset);
+            let address = match self.block.address_at(index) {
+                Some(address) => address,
+                None => {
+                    self.block_index.store(0, Ordering::Release);
+                    self.block.address_at(candidate_offset)?
+                }
+            };
+            if self.is_available(address) {
+                return Some(address);
+            }
         }
-        self.block_index.store(0, Ordering::Release);
-        self.block.address_at(self.block_offset())
+        None
     }
 
     fn nano_offset(&self) -> u128 {
@@ -471,7 +489,7 @@ impl RoutePlanner {
         locked(&self.failing)
             .iter()
             .map(|(address, timestamp)| FailingAddress {
-                failing_address: address.to_string(),
+                failing_address: format!("/{address}"),
                 failing_timestamp: *timestamp,
                 failing_time: java_date(*timestamp),
             })
@@ -575,7 +593,7 @@ fn java_date(timestamp: i64) -> String {
     let (year, month, day) = civil_from_days(days);
     let weekday = WEEKDAYS[days.rem_euclid(7) as usize];
     format!(
-        "{weekday} {} {day:>2} {:02}:{:02}:{:02} UTC {year}",
+        "{weekday} {} {day:02} {:02}:{:02}:{:02} UTC {year}",
         MONTHS[month as usize - 1],
         time / 3600,
         time % 3600 / 60,

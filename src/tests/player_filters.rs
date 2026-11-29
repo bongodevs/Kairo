@@ -64,3 +64,23 @@ fn only_nullable_filter_objects_accept_explicit_null() {
     assert!(wire.get("karaoke").is_none());
     assert!(wire.get("timescale").is_none());
 }
+
+#[test]
+fn explicit_null_plugin_filter_entries_disable_instead_of_erroring() {
+    let update: FiltersUpdate = serde_json::from_value(serde_json::json!({
+        "pluginFilters": {
+            "high-pass": null,
+            "low-pass": null,
+            "normalization": null,
+            "echo": null
+        }
+    }))
+    .expect("filters");
+    let (filters, wire) = update.into_parts().expect("null plugin filters should be allowed");
+    assert!(filters.high_pass.is_none());
+    assert!(filters.cutoff_low_pass.is_none());
+    assert!(filters.normalization.is_none());
+    assert!(filters.echo.is_none());
+    let plugin_filters = wire.get("pluginFilters").and_then(serde_json::Value::as_object);
+    assert!(plugin_filters.is_none_or(|map| map.is_empty()), "{wire:?}");
+}
