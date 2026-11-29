@@ -258,3 +258,278 @@ async fn an_expired_session_id_starts_a_fresh_session() {
     assert_eq!(ready["resumed"], false);
     assert_ne!(ready["sessionId"], expired);
 }
+
+#[tokio::test]
+async fn failed_websocket_upgrade_does_not_leak_live_session() {
+    use std::io;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Poll};
+    use std::time::Duration;
+    use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
+    use tokio::net::{TcpListener, TcpStream};
+
+    struct FailWriteIo(TcpStream, Arc<AtomicBool>);
+
+    impl AsyncRead for FailWriteIo {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_read(cx, buf)
+        }
+    }
+
+    impl AsyncWrite for FailWriteIo {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            if buf.starts_with(b"HTTP/1.1 101") {
+                self.1.store(true, Ordering::SeqCst);
+            }
+            Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "client gone before 101")))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "client gone before 101")))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    struct FailWriteListener(TcpListener, Arc<AtomicBool>);
+
+    impl axum::serve::Listener for FailWriteListener {
+        type Io = FailWriteIo;
+        type Addr = std::net::SocketAddr;
+
+        async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+            let (stream, addr) = self.0.accept().await.expect("accept");
+            (FailWriteIo(stream, Arc::clone(&self.1)), addr)
+        }
+
+        fn local_addr(&self) -> io::Result<Self::Addr> {
+            self.0.local_addr()
+        }
+    }
+
+    let saw_101 = Arc::new(AtomicBool::new(false));
+    let state = crate::test_support::app_state(Some("letmein"));
+    let sessions = Arc::clone(&state.sessions);
+    let app = crate::app::router(state).layer(axum::Extension(axum::extract::ConnectInfo(
+        std::net::SocketAddr::from(([127, 0, 0, 1], 12345)),
+    )));
+    let tcp = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = tcp.local_addr().expect("addr");
+    tokio::spawn({
+        let saw_101 = Arc::clone(&saw_101);
+        async move {
+            let _ = axum::serve(FailWriteListener(tcp, saw_101), app.into_make_service()).await;
+        }
+    });
+
+    let mut stream = TcpStream::connect(address).await.expect("connect");
+    let req = format!(
+        "GET /v4/websocket HTTP/1.1\r\n\
+         Host: {address}\r\n\
+         Authorization: letmein\r\n\
+         User-Id: 123\r\n\
+         Client-Name: kairo-test/1.0\r\n\
+         Connection: Upgrade\r\n\
+         Upgrade: websocket\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).await.expect("write upgrade request");
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(saw_101.load(Ordering::SeqCst), "handler must reach 101 Switching Protocols");
+    assert_eq!(
+        sessions.live(),
+        0,
+        "failed websocket upgrade leaked {} live session(s) in SessionStore",
+        sessions.live()
+    );
+}
+
+#[tokio::test]
+async fn events_emitted_after_begin_resume_before_ready_write_are_delivered() {
+    use futures_util::StreamExt;
+    use std::io;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll, Waker};
+    use std::time::Duration;
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::Notify;
+    use tokio_tungstenite::WebSocketStream;
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::protocol::Role;
+
+    struct GateAfter101Io {
+        stream: TcpStream,
+        wrote_101: bool,
+        saw_101: Arc<Notify>,
+        open: Arc<AtomicBool>,
+        waker: Arc<Mutex<Option<Waker>>>,
+    }
+
+    impl AsyncRead for GateAfter101Io {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.stream).poll_read(cx, buf)
+        }
+    }
+
+    impl AsyncWrite for GateAfter101Io {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            if self.wrote_101 && !self.open.load(Ordering::Acquire) {
+                *self.waker.lock().expect("waker lock") = Some(cx.waker().clone());
+                return Poll::Pending;
+            }
+            let poll = Pin::new(&mut self.stream).poll_write(cx, buf);
+            if matches!(poll, Poll::Ready(Ok(n)) if n > 0) && buf.starts_with(b"HTTP/1.1 101") {
+                self.wrote_101 = true;
+                self.saw_101.notify_one();
+            }
+            poll
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.stream).poll_flush(cx)
+        }
+
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.stream).poll_shutdown(cx)
+        }
+    }
+
+    struct GateAfter101Listener {
+        tcp: TcpListener,
+        saw_101: Arc<Notify>,
+        open: Arc<AtomicBool>,
+        waker: Arc<Mutex<Option<Waker>>>,
+    }
+
+    impl axum::serve::Listener for GateAfter101Listener {
+        type Io = GateAfter101Io;
+        type Addr = std::net::SocketAddr;
+
+        async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+            let (stream, addr) = self.tcp.accept().await.expect("accept");
+            (
+                GateAfter101Io {
+                    stream,
+                    wrote_101: false,
+                    saw_101: Arc::clone(&self.saw_101),
+                    open: Arc::clone(&self.open),
+                    waker: Arc::clone(&self.waker),
+                },
+                addr,
+            )
+        }
+
+        fn local_addr(&self) -> io::Result<Self::Addr> {
+            self.tcp.local_addr()
+        }
+    }
+
+    let state = crate::test_support::app_state(Some("letmein"));
+    let sessions = Arc::clone(&state.sessions);
+    assert!(sessions.reserve_for("resumable1234567", 123));
+    sessions.update("resumable1234567", Some(true), Some(60));
+    drop(sessions.close("resumable1234567"));
+    assert!(sessions.is_paused("resumable1234567"));
+
+    let saw_101 = Arc::new(Notify::new());
+    let open = Arc::new(AtomicBool::new(false));
+    let waker: Arc<Mutex<Option<Waker>>> = Arc::new(Mutex::new(None));
+    let app = crate::app::router(state).layer(axum::Extension(axum::extract::ConnectInfo(
+        std::net::SocketAddr::from(([127, 0, 0, 1], 12345)),
+    )));
+    let tcp = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = tcp.local_addr().expect("addr");
+    tokio::spawn({
+        let saw_101 = Arc::clone(&saw_101);
+        let open = Arc::clone(&open);
+        let waker = Arc::clone(&waker);
+        async move {
+            let _ = axum::serve(
+                GateAfter101Listener { tcp, saw_101, open, waker },
+                app.into_make_service(),
+            )
+            .await;
+        }
+    });
+
+    let mut stream = TcpStream::connect(address).await.expect("connect");
+    let req = format!(
+        "GET /v4/websocket HTTP/1.1\r\n\
+         Host: {address}\r\n\
+         Authorization: letmein\r\n\
+         User-Id: 123\r\n\
+         Client-Name: kairo-test/1.0\r\n\
+         Session-Id: resumable1234567\r\n\
+         Connection: Upgrade\r\n\
+         Upgrade: websocket\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).await.expect("write upgrade request");
+
+    saw_101.notified().await;
+    // Read HTTP 101 response headers so the raw socket starts cleanly at the first WS frame.
+    let mut header_buf = Vec::new();
+    let mut byte = [0u8; 1];
+    while !header_buf.ends_with(b"\r\n\r\n") {
+        let n = stream.read(&mut byte).await.expect("read 101");
+        assert!(n > 0, "eof before 101 headers completed");
+        header_buf.push(byte[0]);
+    }
+    let header_str = String::from_utf8_lossy(&header_buf);
+    assert!(header_str.starts_with("HTTP/1.1 101"), "{header_str}");
+
+    // Emit a lifecycle event while handle_connection is blocked before ready write completes.
+    let expected_event = r#"{"op":"event","type":"TrackStartEvent","guildId":"1"}"#;
+    sessions.send_lifecycle("resumable1234567", expected_event.to_owned()).await;
+
+    open.store(true, Ordering::Release);
+    if let Some(w) = waker.lock().expect("waker lock").take() {
+        w.wake();
+    }
+
+    let mut ws = WebSocketStream::from_raw_socket(stream, Role::Client, None).await;
+    let first = tokio::time::timeout(Duration::from_secs(1), ws.next())
+        .await
+        .expect("ready timeout")
+        .expect("ready stream")
+        .expect("ready frame");
+    let Message::Text(ready_txt) = first else { panic!("expected ready text") };
+    let ready: serde_json::Value = serde_json::from_str(&ready_txt).expect("ready json");
+    assert_eq!(ready["op"], "ready");
+    assert_eq!(ready["resumed"], true);
+    assert_eq!(ready["sessionId"], "resumable1234567");
+
+    let second = tokio::time::timeout(Duration::from_secs(1), ws.next())
+        .await
+        .expect("early lifecycle event was dropped")
+        .expect("event stream")
+        .expect("event frame");
+    let Message::Text(event_txt) = second else { panic!("expected event text") };
+    assert_eq!(event_txt.as_str(), expected_event);
+}

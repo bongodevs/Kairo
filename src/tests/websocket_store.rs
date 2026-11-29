@@ -295,3 +295,55 @@ async fn paused_sessions_are_drained_when_waiting_until_idle() {
     assert_eq!(store.paused(), 0);
     assert!(player.player().state().await.is_err(), "player owner is still running");
 }
+
+#[tokio::test]
+async fn closing_resumable_session_after_wait_until_idle_starts_does_not_hang() {
+    let store = Arc::new(SessionStore::new(60));
+    assert!(store.reserve("s1"));
+    store.update("s1", Some(true), Some(60));
+
+    let wait = tokio::spawn({
+        let store = Arc::clone(&store);
+        async move { store.wait_until_idle().await }
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let _closed = store.close("s1");
+    assert_eq!(store.paused(), 1);
+
+    tokio::time::timeout(Duration::from_millis(150), wait)
+        .await
+        .expect("wait_until_idle hung on session paused after drain_paused")
+        .expect("wait task");
+}
+
+#[tokio::test]
+async fn cancelled_closed_players_shutdown_does_not_leak_cleanup() {
+    let store = Arc::new(SessionStore::new(60));
+    assert!(store.reserve("s1"));
+    store
+        .create_player(
+            "s1",
+            crate::players::GuildId::new(1),
+            player::source::Sources::new(),
+            Arc::new(player::track::codec::TrackCodecs::new()),
+            player::playback::PlayerConfig::default(),
+        )
+        .expect("create player")
+        .expect("open session");
+
+    let closed = store.close("s1");
+    assert!(!closed.players.is_empty());
+    {
+        let mut shutdown = std::pin::pin!(closed.shutdown());
+        std::future::poll_fn(|cx| {
+            let _ = std::future::Future::poll(shutdown.as_mut(), cx);
+            std::task::Poll::Ready(())
+        })
+        .await;
+    }
+
+    tokio::time::timeout(Duration::from_secs(1), store.wait_until_idle())
+        .await
+        .expect("cleanup counter must not leak when ClosedPlayers::shutdown is cancelled");
+}
