@@ -553,3 +553,50 @@ async fn open_with_headers_keeps_custom_headers_across_range_seeks() {
         );
     }
 }
+
+#[tokio::test]
+async fn open_with_headers_drops_custom_headers_after_cross_origin_redirect() {
+    let total = 600_000;
+    let seek_pos = 512 * 1024 + 1;
+    let (target_addr, target_server) = server_owned(vec![
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: audio/ogg\r\nContent-Length: {total}\r\nConnection: close\r\n\r\na"
+        ),
+        format!(
+            "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/ogg\r\nContent-Range: bytes {seek_pos}-{}/{total}\r\nContent-Length: 4\r\nConnection: close\r\n\r\nzkqw",
+            seek_pos + 3
+        ),
+    ])
+    .await;
+    let (origin_addr, origin_server) = server_owned(vec![format!(
+        "HTTP/1.1 302 Found\r\nLocation: http://{target_addr}/audio\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    )])
+    .await;
+
+    let source = HttpSource::new().expect("client");
+    let headers = vec![(String::from("X-Api-Key"), String::from("top-secret"))];
+    let mut opened = source
+        .open_with_headers(SourceReference::new(format!("http://{origin_addr}/start")), &headers)
+        .await
+        .expect("open")
+        .expect("opened");
+    let mut four = [0u8; 4];
+    opened.seek(SeekFrom::Start(seek_pos as u64)).await.expect("seek");
+    read_exact(&mut opened, &mut four).await;
+    assert_eq!(&four, b"zkqw");
+
+    let origin_requests = origin_server.await.expect("origin server");
+    assert_eq!(origin_requests.len(), 1);
+    let origin_text = String::from_utf8_lossy(&origin_requests[0]).to_ascii_lowercase();
+    assert!(origin_text.contains("x-api-key: top-secret"), "{origin_text}");
+
+    let target_requests = target_server.await.expect("target server");
+    assert_eq!(target_requests.len(), 2);
+    for (idx, req) in target_requests.iter().enumerate() {
+        let req_text = String::from_utf8_lossy(req).to_ascii_lowercase();
+        assert!(
+            !req_text.contains("x-api-key"),
+            "cross-origin request #{idx} leaked X-Api-Key: {req_text}"
+        );
+    }
+}

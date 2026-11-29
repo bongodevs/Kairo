@@ -303,13 +303,21 @@ impl HttpSource {
         headers: &[(String, String)],
     ) -> Result<Option<OpenedSource>, SourceError> {
         let identifier = reference.identifier().to_owned();
+        let initial_origin = Url::parse(&identifier).ok().map(|url| url.origin());
+        let mut same_origin = initial_origin.is_some();
         for _ in 0..MAX_OPEN_REDIRECTS {
-            match self.request_reference(&reference, headers).await? {
+            let active_headers = if same_origin { headers } else { &[] };
+            match self.request_reference(&reference, active_headers).await? {
                 SourceResult::Opened(opened) => return Ok(Some(opened)),
                 SourceResult::NotMine | SourceResult::Empty => return Ok(None),
                 SourceResult::Redirect(next)
                     if crate::source::net::is_direct(next.identifier()) =>
                 {
+                    same_origin &= initial_origin.as_ref().is_some_and(|origin| {
+                        Url::parse(next.identifier())
+                            .ok()
+                            .is_some_and(|url| url.origin() == *origin)
+                    });
                     reference = next;
                 }
                 SourceResult::Redirect(next) => {
