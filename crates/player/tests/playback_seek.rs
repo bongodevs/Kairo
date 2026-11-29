@@ -55,3 +55,116 @@ async fn seeking_past_end_time_finishes_like_a_reached_marker() {
     ));
     fixture.shutdown().await;
 }
+
+#[tokio::test]
+async fn seek_on_unseekable_draining_track_does_not_queue_duplicate_end_sentinel() {
+    use std::io::Cursor;
+    use std::time::Duration;
+
+    use crate::audio::MAX_PACKET_BYTES;
+    use crate::buffer::{BufferRead, FrameBufferConfig};
+    use crate::decode::Millis;
+    use crate::source::{
+        LoadFuture, OpenFuture, OpenedSource, Source, SourceError, SourceHints, SourceReference,
+        SourceResult, Sources, TrackSource,
+    };
+    use crate::track::{SourceData, Track, TrackInfo};
+
+    struct UnseekableWav(Vec<u8>);
+
+    impl Source for UnseekableWav {
+        fn name(&self) -> &str {
+            "mem"
+        }
+
+        fn load<'a>(&'a self, reference: &'a SourceReference) -> LoadFuture<'a> {
+            let reference = reference.clone();
+            let wav = self.0.clone();
+            Box::pin(async move {
+                let hints = SourceHints {
+                    mime_type: Some(String::from("audio/wav")),
+                    file_extension: Some(String::from("wav")),
+                };
+                Ok(SourceResult::Opened(OpenedSource::read_only(
+                    "mem",
+                    reference,
+                    hints,
+                    Some(wav.len() as u64),
+                    Cursor::new(wav),
+                )))
+            })
+        }
+    }
+
+    impl TrackSource for UnseekableWav {
+        fn open<'a>(&'a self, track: &'a Track) -> OpenFuture<'a> {
+            Box::pin(async move {
+                match self.load(track.reference()).await? {
+                    SourceResult::Opened(opened) => Ok(Some(opened)),
+                    SourceResult::NotMine | SourceResult::Empty => Ok(None),
+                    _ => Err(SourceError::InvalidPlaybackResult { name: String::from("mem") }),
+                }
+            })
+        }
+    }
+
+    let wav = crate::test_wav::pcm_wave(48_000, 2, 960 * 4);
+    let mut sources = Sources::new();
+    sources.register(UnseekableWav(wav)).expect("register");
+    let config = PlayerConfig {
+        frame_buffer: FrameBufferConfig::new(200).expect("buffer config"),
+        ..PlayerConfig::default()
+    };
+    let (player, mut frames, mut events, guard) = spawn_player(sources, config).expect("spawn");
+    let track = Track::from_parts(
+        SourceReference::new("stream.wav"),
+        TrackInfo {
+            identifier: String::from("stream.wav"),
+            is_seekable: false,
+            author: String::from("Artist"),
+            length: Some(Millis::new(80)),
+            is_stream: false,
+            title: String::from("Stream"),
+            uri: Some(String::from("stream.wav")),
+            source_name: String::from("mem"),
+            artwork_url: None,
+            isrc: None,
+        },
+        SourceData::probe("wav", None),
+        Millis::default(),
+    );
+
+    assert!(player.play(track, false).await.expect("play"));
+    assert!(matches!(events.recv().await, Some(PlayerEvent::TrackStart { .. })));
+
+    let mut buf = [0u8; MAX_PACKET_BYTES];
+    let mut frame_count = 0;
+    while frame_count < 4 {
+        match frames.read(&mut buf).expect("read") {
+            BufferRead::Frame(_) => frame_count += 1,
+            BufferRead::Empty => tokio::time::sleep(Duration::from_millis(5)).await,
+            other => panic!("unexpected buffer read before 4 frames: {other:?}"),
+        }
+    }
+
+    // Let the decoder finish EOF and enter Playback::Draining with the End sentinel queued.
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    // Seeking an unseekable track fails (false), yet re-launches the worker in draining state.
+    let seeked = player.seek(Millis::new(20)).await.expect("seek");
+    assert!(!seeked);
+
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    let mut ends = 0;
+    for _ in 0..8 {
+        match frames.read(&mut buf).expect("read") {
+            BufferRead::End => ends += 1,
+            BufferRead::Frame(_) => {}
+            BufferRead::Empty => tokio::time::sleep(Duration::from_millis(5)).await,
+            BufferRead::Closed => break,
+        }
+    }
+    assert_eq!(ends, 1, "only one End sentinel should be queued; got {ends}");
+    guard.shutdown().await.expect("shutdown");
+}

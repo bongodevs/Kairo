@@ -333,12 +333,14 @@ impl PlayerOwner {
         }
         self.next = None;
         let playback = self.take_playback();
-        let mut state = match playback {
-            Playback::Paused(state) | Playback::Draining { state, .. } => *state,
+        let (mut state, draining) = match playback {
+            Playback::Paused(state) => (*state, None),
+            Playback::Draining { state, reason } => (*state, Some(reason)),
             Playback::Running { signal, join } => {
                 signal.pause();
                 match join.await.map_err(|_| PlayerError::WorkerGone)? {
-                    WorkerEnd::Paused(state) | WorkerEnd::Finished(state) => state,
+                    WorkerEnd::Paused(state) => (state, None),
+                    WorkerEnd::Finished(state) => (state, Some(TrackEndReason::Finished)),
                     end @ WorkerEnd::Failed { .. } => {
                         return match self.store_worker_end(end).await {
                             Err(error) => Err(error),
@@ -380,7 +382,9 @@ impl PlayerOwner {
             self.end_seen = self.buffer.end_sequence();
         }
         state.producer_mut().set_end_time(self.end_time);
-        if self.paused {
+        if !sought && let Some(reason) = draining {
+            self.playback = Playback::Draining { state: Box::new(state), reason };
+        } else if self.paused {
             state.producer_mut().set_paused(true);
             self.playback = Playback::Paused(Box::new(state));
         } else {
