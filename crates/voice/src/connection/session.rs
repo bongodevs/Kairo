@@ -63,6 +63,21 @@ impl Session {
         }
     }
 
+    pub(super) fn needs_deafen_sync(&self, default_deafened: bool) -> bool {
+        self.deafened != default_deafened || self.deafen_dirty
+    }
+
+    pub(super) fn rebind(&mut self, target: &VoiceTarget, mode: String, ssrc: u32) {
+        self.retry.saw_ready();
+        self.dave = DaveHandler::new(target.user.0, target.channel.0);
+        self.mode = mode;
+        self.ssrc = ssrc;
+        self.cipher = None;
+        self.phase = Phase::AwaitingSession;
+        self.deafen_dirty = false;
+        self.unwanted_video_ssrcs.clear();
+    }
+
     pub(crate) fn ready_to_send(&self) -> bool {
         self.phase == Phase::Ready && (self.dave.protocol_version() == 0 || self.dave.can_encrypt())
     }
