@@ -152,3 +152,85 @@ async fn marker_removed_and_overwritten_via_player() {
 
     fixture.shutdown().await;
 }
+
+#[tokio::test]
+async fn marker_ends_on_crossfade_promotion() {
+    use crate::effects::{CrossfadeCurve, CrossfadeOptions};
+
+    let mut fixture = OpusPlayer::new("marker-promotion", 100).await;
+    fixture
+        .player
+        .set_crossfade(Some(CrossfadeOptions {
+            duration_ms: 200,
+            manual_duration_ms: 100,
+            curve: CrossfadeCurve::Linear,
+            gapless: true,
+        }))
+        .await
+        .expect("set crossfade");
+    let (marker, rx) = TrackMarker::channel(Millis::new(1_500));
+    fixture.player.add_marker(marker).await.expect("add marker");
+    fixture.player.play(fixture.track.clone(), false).await.expect("play");
+    let _ = next_frame(&mut fixture.frames).await;
+    assert!(fixture.player.prepare_next(fixture.track.clone()).await.expect("prepare next"));
+    assert!(fixture.player.transition_now().await.expect("transition"));
+
+    for _ in 0..30 {
+        let _ = next_frame(&mut fixture.frames).await;
+        if matches!(fixture.events.try_recv(), Ok(crate::event::PlayerEvent::TrackStart { .. })) {
+            if let Ok(state) = tokio::time::timeout(Duration::from_millis(50), async {
+                // Keep polling rx non-blocking inside timeout after transition settles.
+                tokio::task::yield_now().await;
+            })
+            .await
+            {
+                let _ = state;
+            }
+        }
+    }
+
+    let state = tokio::time::timeout(Duration::from_millis(500), rx)
+        .await
+        .expect("outgoing marker should settle on promotion")
+        .expect("marker channel");
+    assert_eq!(state, MarkerState::Ended);
+
+    fixture.player.stop().await.expect("stop");
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn ghosted_seek_does_not_trigger_markers_on_pre_seek_frames() {
+    let mut fixture = OpusPlayer::new("marker-ghost-seek", 60).await;
+    fixture.player.play(fixture.track.clone(), false).await.expect("play");
+
+    // Read 2 frames (0, 20); worker buffers pre-seek frames >= 40ms ahead in the queue.
+    let _ = next_frame(&mut fixture.frames).await;
+    let _ = next_frame(&mut fixture.frames).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    // Seek backwards to 0 (with seek_ghosting=true) and set a marker at 60ms.
+    assert!(fixture.player.seek(Millis::new(0)).await.expect("seek"));
+    let (marker, mut rx) = TrackMarker::channel(Millis::new(60));
+    fixture.player.add_marker(marker).await.expect("add marker");
+
+    // Read frames until we see post-seek frame at pos 0; marker must not have fired on ghosted >=60ms frames.
+    loop {
+        let (meta, _) = next_frame(&mut fixture.frames).await;
+        if meta.position.get() == 0 {
+            assert!(
+                rx.try_recv().is_err(),
+                "marker at 60ms fired on ghosted pre-seek frame before seeked pos 0 arrived"
+            );
+            break;
+        }
+        assert!(
+            rx.try_recv().is_err(),
+            "marker at 60ms fired prematurely on ghosted frame at {}ms",
+            meta.position.get()
+        );
+    }
+
+    fixture.player.stop().await.expect("stop");
+    fixture.shutdown().await;
+}

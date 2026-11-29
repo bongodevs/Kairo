@@ -97,3 +97,16 @@ fn maximum_is_clamped_to_the_normalized_pcm_range() {
     assert_eq!(samples, [1.0, -1.0]);
     assert!(std::mem::size_of::<Normalization>() < 16);
 }
+
+#[test]
+fn normalization_clamps_non_finite_input_and_never_latches_inf_peak() {
+    let mut filter = Normalization::new(NormalizationConfig { max_amplitude: 0.5, adaptive: true });
+    let mut bad = [f32::INFINITY, f32::NAN, -f32::INFINITY, 0.25];
+    filter.process(&mut bad);
+    assert!(bad.iter().all(|sample| sample.is_finite()), "got {bad:?}");
+    assert_eq!(bad, [0.5, 0.0, -0.5, 0.25]);
+
+    let mut next = [0.25, -0.25];
+    filter.process(&mut next);
+    assert_eq!(next, [0.25, -0.25]);
+}

@@ -85,3 +85,10 @@ fn maximum_echo_length_has_the_documented_frame_bound() {
         .expect("bounded echo");
     assert_eq!(echo.delay_frames(), (crate::SAMPLE_RATE as f32 * MAX_ECHO_SECONDS) as usize);
 }
+
+#[test]
+fn echo_config_validate_rejects_sub_frame_length() {
+    let config = EchoConfig { length_seconds: 0.5 / crate::SAMPLE_RATE as f32, decay: 0.5 };
+    assert!(matches!(config.validate(), Err(FilterError::InvalidEchoLength)));
+    assert!(matches!(Echo::new(config), Err(FilterError::InvalidEchoLength)));
+}

@@ -168,3 +168,23 @@ async fn seek_on_unseekable_draining_track_does_not_queue_duplicate_end_sentinel
     assert_eq!(ends, 1, "only one End sentinel should be queued; got {ends}");
     guard.shutdown().await.expect("shutdown");
 }
+
+#[tokio::test]
+async fn non_ghosted_seek_while_paused_reports_seek_target_instead_of_initial_position() {
+    let mut config = PlayerConfig::default();
+    config.use_seek_ghosting = false;
+    let fixture = OpusPlayer::with_config("non-ghosted-seek-pos", 40, config).await;
+    fixture.player.play(fixture.track.clone(), false).await.expect("play");
+    fixture.player.set_paused(true).await.expect("pause");
+    assert!(fixture.player.seek(Millis::new(200)).await.expect("seek"));
+
+    let state = fixture.player.state().await.expect("state");
+    assert_eq!(
+        state.position,
+        Millis::new(200),
+        "non-ghosted seek while paused must report seek target, not track.initial_position()"
+    );
+
+    fixture.player.stop().await.expect("stop");
+    fixture.shutdown().await;
+}

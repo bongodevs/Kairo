@@ -89,7 +89,9 @@ fn options() -> syom::DecodeOptions {
 /// Copy planar planes into an interleaved buffer.
 fn interleave(planes: &[&[f32]], frames: usize, samples: &mut Vec<f32>) {
     if planes.len() == 1 {
-        samples.extend_from_slice(&planes[0][..frames]);
+        let len = frames.min(planes[0].len());
+        samples.extend_from_slice(&planes[0][..len]);
+        samples.resize(samples.len() + (frames - len), 0.0);
         return;
     }
     if let [left, right] = planes {

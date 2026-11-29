@@ -187,3 +187,11 @@ fn stereo_interleave_zips_planar_channels() {
     super::interleave(&[&left[..2], &right[..1]], 3, &mut padded);
     assert_eq!(padded, [1.0, 4.0, 2.0, 0.0, 0.0, 0.0]);
 }
+
+#[test]
+fn mono_interleave_pads_short_plane_instead_of_panicking() {
+    let mono = [0.25, -0.5];
+    let mut samples = Vec::new();
+    super::interleave(&[&mono[..]], 4, &mut samples);
+    assert_eq!(samples, [0.25, -0.5, 0.0, 0.0]);
+}

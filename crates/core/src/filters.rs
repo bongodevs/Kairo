@@ -9,6 +9,7 @@ const MIN_FACTOR: f64 = 0.25;
 const MAX_FACTOR: f64 = 4.0;
 const MAX_VIBRATO_HZ: f32 = 14.0;
 const NYQUIST_HZ: u32 = 24_000;
+const ECHO_SAMPLE_RATE_HZ: f32 = 48_000.0;
 
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -420,7 +421,10 @@ impl EchoConfig {
     }
 
     pub fn validate(self) -> Result<(), FilterError> {
-        if !self.length_seconds.is_finite() || self.length_seconds <= 0.0 {
+        if !self.length_seconds.is_finite()
+            || self.length_seconds <= 0.0
+            || (ECHO_SAMPLE_RATE_HZ * self.length_seconds) as usize == 0
+        {
             return Err(FilterError::InvalidEchoLength);
         }
         if self.length_seconds > MAX_ECHO_SECONDS {

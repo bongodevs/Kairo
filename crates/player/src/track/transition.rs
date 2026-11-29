@@ -225,11 +225,13 @@ impl PlayerOwner {
             return;
         };
         self.end_time = None;
+        self.seek_position = None;
         self.buffer.set_end_time(None);
         if let Playback::Running { signal, .. } = &self.playback {
             signal.set_end_time(None);
         }
         let position = self.current_position();
+        self.buffer.markers().trigger_all(crate::track::marker::MarkerState::Ended);
         if let Some(track) = self.track.take() {
             self.emit_event(PlayerEvent::TrackEnd {
                 track: track.snapshot(position),
