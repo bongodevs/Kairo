@@ -129,10 +129,25 @@ pub(crate) async fn websocket(
         },
     };
 
+    let (messages, outbound_events) = tokio::sync::mpsc::channel(OUTBOUND_EVENTS);
+    let updates = Arc::new(UpdateQueue::default());
+    let (cancel, cancel_events) = watch::channel(None);
+    let sink = SessionSink { messages, updates: Arc::clone(&updates), cancel };
+    if !state.sessions.set_outbound(&session_id, sink) {
+        drop(state.sessions.close(&session_id));
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+
+    let failed_state = state.clone();
+    let failed_id = session_id.clone();
     let mut response = ws
         .max_write_buffer_size(MAX_WRITE_BUFFER)
         .max_frame_size(MAX_INBOUND_FRAME)
         .max_message_size(MAX_INBOUND_MESSAGE)
+        .on_failed_upgrade(move |error| {
+            tracing::warn!(session_id = %failed_id, %error, "websocket upgrade failed");
+            drop(failed_state.sessions.close(&failed_id));
+        })
         .on_upgrade(move |socket| {
             handle_connection(
                 socket,
@@ -143,6 +158,9 @@ pub(crate) async fn websocket(
                 resumed,
                 client_name,
                 user_agent,
+                outbound_events,
+                updates,
+                cancel_events,
             )
         });
     response.headers_mut().insert(
@@ -183,6 +201,9 @@ async fn handle_connection(
     resumed: bool,
     client_name: Option<String>,
     user_agent: Option<String>,
+    mut outbound_events: tokio::sync::mpsc::Receiver<String>,
+    updates: Arc<UpdateQueue>,
+    mut cancel_events: watch::Receiver<Option<String>>,
 ) {
     log_established(
         &session_id,
@@ -200,14 +221,6 @@ async fn handle_connection(
     }
 
     let mut ticker = interval(STATS_INTERVAL);
-    let (messages, mut outbound_events) = tokio::sync::mpsc::channel(OUTBOUND_EVENTS);
-    let updates = Arc::new(UpdateQueue::default());
-    let (cancel, mut cancel_events) = watch::channel(None);
-    let sink = SessionSink { messages, updates: Arc::clone(&updates), cancel };
-    if !state.sessions.set_outbound(&session_id, sink) {
-        state.sessions.close(&session_id).shutdown().await;
-        return;
-    }
     if resumed
         && let Some(players) = state.sessions.players(&session_id)
         && !send_text_messages(&mut socket, player_update_messages(&players).await).await

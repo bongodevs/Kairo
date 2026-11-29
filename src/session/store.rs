@@ -109,13 +109,26 @@ pub(crate) struct ClosedPlayers {
     players: Vec<Arc<PlayerEntry>>,
 }
 
+struct CleanupGuard(Arc<SessionStore>);
+
+impl Drop for CleanupGuard {
+    fn drop(&mut self) {
+        self.0.finish_cleanup();
+    }
+}
+
 impl ClosedPlayers {
     pub(crate) async fn shutdown(mut self) {
         let players = std::mem::take(&mut self.players);
         if players.is_empty() {
             return;
         }
-        shutdown_players(players, &self.store).await;
+        let store = Arc::clone(&self.store);
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let _ = runtime.spawn(shutdown_players(players, store)).await;
+        } else {
+            shutdown_players(players, store).await;
+        }
     }
 }
 
@@ -130,9 +143,7 @@ impl Drop for ClosedPlayers {
             return;
         };
         let store = Arc::clone(&self.store);
-        runtime.spawn(async move {
-            shutdown_players(players, &store).await;
-        });
+        runtime.spawn(shutdown_players(players, store));
     }
 }
 
@@ -204,18 +215,24 @@ impl SessionStore {
     }
 
     pub(crate) async fn wait_until_idle(self: &Arc<Self>) {
-        self.drain_paused().await;
         loop {
+            self.drain_paused().await;
             let mut notified = std::pin::pin!(self.idle.notified());
             notified.as_mut().enable();
-            let is_idle = {
+            let (is_idle, has_paused) = {
                 let sessions = self.lock();
-                sessions.open.is_empty()
-                    && sessions.paused.is_empty()
-                    && self.cleanup.load(Ordering::Acquire) == 0
+                (
+                    sessions.open.is_empty()
+                        && sessions.paused.is_empty()
+                        && self.cleanup.load(Ordering::Acquire) == 0,
+                    !sessions.paused.is_empty(),
+                )
             };
             if is_idle {
                 return;
+            }
+            if has_paused {
+                continue;
             }
             notified.await;
         }
@@ -310,7 +327,8 @@ impl SessionStore {
 }
 
 /// Stops every player (closing its voice connection first) and then releases the cleanup slot.
-async fn shutdown_players(players: Vec<Arc<PlayerEntry>>, store: &Arc<SessionStore>) {
+async fn shutdown_players(players: Vec<Arc<PlayerEntry>>, store: Arc<SessionStore>) {
+    let _guard = CleanupGuard(store);
     let mut tasks = tokio::task::JoinSet::new();
     for player in players {
         tasks.spawn(async move {
@@ -318,7 +336,6 @@ async fn shutdown_players(players: Vec<Arc<PlayerEntry>>, store: &Arc<SessionSto
         });
     }
     while tasks.join_next().await.is_some() {}
-    store.finish_cleanup();
 }
 
 #[cfg(test)]
