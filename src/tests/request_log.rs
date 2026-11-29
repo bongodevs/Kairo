@@ -196,3 +196,55 @@ async fn session_park_resume_and_expiry_are_logged() {
     assert!(text.contains("session resumed"), "{text}");
     assert!(text.contains("resumable session expired"), "{text}");
 }
+
+#[tokio::test]
+async fn request_log_runs_after_auth_and_keeps_two_mib_body_limit() {
+    let capture = Capture::default();
+    let _guard = tracing::subscriber::set_default(subscriber(&capture));
+
+    let mut state = app_state(Some("letmein"));
+    state.sessions.reserve_for("session", 1);
+    state.metrics_endpoint = Some(String::from("/metrics"));
+    let address = spawn_server(state).await;
+
+    let oversized = format!(r#"{{"token":"{}"}}"#, "x".repeat(crate::app::MAX_REQUEST_BODY + 64));
+    let missing_auth =
+        request_with_headers(address, "PATCH", "/v4/sessions/session", None, Some(&oversized), &[])
+            .await;
+    assert_eq!(missing_auth.status, 401);
+
+    let wrong_auth = request_with_headers(
+        address,
+        "PATCH",
+        "/v4/sessions/session",
+        Some("wrong"),
+        Some(&oversized),
+        &[],
+    )
+    .await;
+    assert_eq!(wrong_auth.status, 403);
+
+    let metrics = request_with_headers(address, "GET", "/metrics", None, None, &[]).await;
+    assert_eq!(metrics.status, 200);
+
+    let authorized_oversized = request_with_headers(
+        address,
+        "PATCH",
+        "/v4/sessions/session",
+        Some("letmein"),
+        Some(&oversized),
+        &[],
+    )
+    .await;
+    assert_eq!(authorized_oversized.status, 413);
+
+    let text = capture.text();
+    assert!(
+        !text
+            .lines()
+            .any(|line| line.contains("PATCH /v4/sessions/session") && line.contains("client=")
+                || line.contains("PATCH /v4/sessions/session, payload")),
+        "unauthenticated or rejected oversized requests should not log an HTTP request line: {text}"
+    );
+    assert!(!text.contains("GET /metrics"), "metrics should bypass request_log: {text}");
+}

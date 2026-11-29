@@ -95,3 +95,20 @@ async fn out_of_range_equalizer_bands_are_safely_ignored() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn low_pass_at_or_below_one_disables_filter_without_error() {
+    let state = state();
+    for smoothing in [0.0, 0.5, 1.0] {
+        let response = patch(
+            state.clone(),
+            serde_json::json!({
+                "filters": {
+                    "lowPass": {"smoothing": smoothing}
+                }
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK, "smoothing={smoothing}");
+    }
+}

@@ -28,7 +28,7 @@ pub(crate) async fn patch_session(
 ) -> Response {
     match state.sessions.update(&session_id, update.resuming, update.timeout) {
         Some((resuming, timeout)) => Json(Session { resuming, timeout }).into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
+        None => (StatusCode::NOT_FOUND, "Session not found").into_response(),
     }
 }
 

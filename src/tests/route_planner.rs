@@ -111,7 +111,7 @@ fn rotating_status_reports_the_raw_index_and_selects_on_first_use() {
     assert_eq!(planner.current_address().map(|a| a.to_string()), Some(String::from("10.0.0.0")));
     let value = status_json(&planner);
     assert_eq!(value["details"]["ipIndex"], "1");
-    assert_eq!(value["details"]["currentAddress"], "10.0.0.0");
+    assert_eq!(value["details"]["currentAddress"], "/10.0.0.0");
 }
 
 #[test]
@@ -134,7 +134,7 @@ fn failing_addresses_are_reported_and_freed() {
     assert_eq!(
         value["details"]["failingAddresses"],
         serde_json::json!([{
-            "failingAddress": "10.0.0.0",
+            "failingAddress": "/10.0.0.0",
             "failingTimestamp": 1_573_520_707_545_i64,
             "failingTime": "Tue Nov 12 01:05:07 UTC 2019",
         }])
@@ -214,4 +214,27 @@ fn rotating_nano_switch_reports_the_block_and_offset() {
     let address = planner.current_address().expect("nano address");
     planner.mark_failing(address, 1);
     assert_eq!(status_json(&planner)["details"]["blockIndex"], "1");
+}
+
+#[test]
+fn rotating_nano_skips_excluded_and_failing_addresses() {
+    let base = config(&["2001:db8::/63"], "RotatingNanoSwitch");
+    let probe = RoutePlanner::build(Some(&base)).expect("config").expect("planner");
+    let zero = probe.block.address_at(0).expect("address 0");
+    let one = probe.block.address_at(1).expect("address 1");
+    let two = probe.block.address_at(2).expect("address 2");
+
+    let mut cfg = base;
+    cfg.excluded_ips = vec![zero.to_string()];
+    let planner = RoutePlanner::build(Some(&cfg)).expect("config").expect("planner");
+    planner.mark_failing(one, i64::MAX);
+    // Reset block_index back to 0 so selection starts at offset 0 of block 0 (`zero`, then `one`).
+    planner.block_index.store(0, Ordering::Release);
+    assert_eq!(planner.select_rotating_nano_address(0), Some(two));
+}
+
+#[test]
+fn java_date_zero_pads_single_digit_days() {
+    // Epoch ms 0 -> Thu Jan 01 00:00:00 UTC 1970 (Java Date.toString uses two-digit day).
+    assert_eq!(java_date(0), "Thu Jan 01 00:00:00 UTC 1970");
 }

@@ -296,21 +296,18 @@ pub(crate) fn router(state: AppState) -> Router {
             "/v4/sessions/{session_id}",
             patch(sessions::patch_session).options(preflight("PATCH,OPTIONS")),
         )
-        .fallback(not_found)
-        .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY))
-        .layer(middleware::from_fn_with_state(state.clone(), auth::middleware));
+        .fallback(not_found);
     if log_requests {
         rest = rest.layer(middleware::from_fn_with_state(state.clone(), request_log::middleware));
     }
-
-    let rest = rest.layer(middleware::from_fn(error::middleware));
+    let rest = rest
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY))
+        .layer(middleware::from_fn_with_state(state.clone(), auth::middleware))
+        .layer(middleware::from_fn(error::middleware));
 
     let mut outer = Router::new().route("/v4/websocket", get(ws::websocket));
     if let Some(path) = state.metrics_endpoint.clone() {
         outer = outer.route(&path, get(crate::stats::prometheus));
-    }
-    if log_requests {
-        outer = outer.layer(middleware::from_fn_with_state(state.clone(), request_log::middleware));
     }
     outer
         .merge(rest)

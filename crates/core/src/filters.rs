@@ -247,7 +247,7 @@ impl LowPassConfig {
     }
 
     pub fn validate(self) -> Result<(), FilterError> {
-        if !self.smoothing.is_finite() || self.smoothing < 1.0 {
+        if !self.smoothing.is_finite() {
             return Err(FilterError::InvalidLowPass);
         }
         Ok(())
