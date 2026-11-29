@@ -11,6 +11,8 @@ use super::wire::{Frame, RawFrame, VoiceEvent, split_dave_frame};
 use crate::ids::{ChannelId, GuildId, UserId};
 pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const FALLBACK_HEARTBEAT: Duration = Duration::from_secs(60);
+const MIN_HEARTBEAT_MS: f64 = 100.0;
+const MAX_HEARTBEAT_MS: f64 = 3_600_000.0;
 
 const OP_IDENTIFY: u8 = 0;
 const OP_READY: u8 = 2;
@@ -144,6 +146,15 @@ async fn await_opening<S: Socket>(socket: &mut S, intro: Intro) -> Result<Handsh
         match frame.op {
             OP_HELLO => {
                 let hello: Hello = deserialize_data(&frame, "hello")?;
+                if !hello.heartbeat_interval.is_finite()
+                    || hello.heartbeat_interval < MIN_HEARTBEAT_MS
+                    || hello.heartbeat_interval > MAX_HEARTBEAT_MS
+                {
+                    return Err(GatewayError::Protocol(format!(
+                        "invalid heartbeat_interval: {}",
+                        hello.heartbeat_interval
+                    )));
+                }
                 let interval = Duration::from_millis(hello.heartbeat_interval as u64);
                 match heartbeat.as_mut() {
                     Some(heartbeat) => heartbeat.set_interval(interval),

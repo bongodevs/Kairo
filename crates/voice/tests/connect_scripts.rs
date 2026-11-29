@@ -27,7 +27,7 @@ impl Redial<LiveSocket> for Reconnects {
         &mut self,
         target: &VoiceTarget,
         intro: Intro,
-    ) -> Result<Reopened<LiveSocket>, ConnectionError> {
+    ) -> Result<Reopened<LiveSocket>, crate::connection::reopen::RedialError> {
         self.intros.push(intro);
         let (ssrc, resumes, frames, queue) =
             self.next.pop_front().expect("the script covers every re-dial");

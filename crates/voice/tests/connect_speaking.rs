@@ -123,3 +123,55 @@ async fn a_change_after_the_pump_stopped_is_an_error() {
         "a driver cannot take the queue twice"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn speaking_mask_is_preserved_across_silence_transitions() {
+    use std::sync::{Arc, Mutex};
+
+    struct QueueSource(Arc<Mutex<VecDeque<Vec<u8>>>>);
+
+    impl FrameSource for QueueSource {
+        fn provide(&mut self, out: &mut [u8]) -> Option<usize> {
+            let packet = self.0.lock().expect("queue").pop_front()?;
+            out[..packet.len()].copy_from_slice(&packet);
+            Some(packet.len())
+        }
+
+        fn is_active(&self) -> bool {
+            false
+        }
+    }
+
+    let voice = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server = voice.local_addr().unwrap();
+    let (mut connection, gateway) = driven(server).await;
+    let description = session_description(0, &[7u8; KEY_LEN], XCHACHA_MODE);
+    gateway.send(text(&description)).await.expect("pump");
+    let speaking = connection.speaking();
+    let frames = connection.frames();
+    speaking.set(SPEAKING_PRIORITY).await.expect("live");
+
+    let queue = Arc::new(Mutex::new(VecDeque::from([vec![0xa1u8; 4]])));
+    let mut source = QueueSource(Arc::clone(&queue));
+    frames.notify().await.expect("live");
+    let driver = tokio::spawn(async move {
+        let _ = connection.run_with(&mut source).await;
+        connection.socket.sent
+    });
+
+    // Drain 1 active frame + 5 tail frames + 1 dry tick -> internal mask clears to 0.
+    pace(8).await;
+    // Queue another frame and wake pacing -> should restore SPEAKING_PRIORITY (4), not MICROPHONE (1).
+    queue.lock().expect("queue").push_back(vec![0xa2u8; 4]);
+    frames.notify().await.expect("live");
+    pace(2).await;
+
+    drop(gateway);
+    let sent = driver.await.expect("driver finishes");
+    assert_eq!(
+        announced(&sent),
+        [0, 4, 4, 4],
+        "silence->speech resume must preserve SPEAKING_PRIORITY (4), got {:?}",
+        announced(&sent)
+    );
+}

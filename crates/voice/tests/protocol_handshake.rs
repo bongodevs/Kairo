@@ -126,3 +126,15 @@ async fn handshake_times_out_without_frames() {
     let err = handshake(&mut Stalled, &target(), Intro::Identify).await.expect_err("must time out");
     assert!(matches!(err, GatewayError::Timeout), "{err}");
 }
+
+#[tokio::test]
+async fn zero_or_tiny_heartbeat_interval_is_rejected() {
+    for bad in ["0", "-100", "10", "99"] {
+        let hello = format!(r#"{{"op":8,"d":{{"heartbeat_interval":{bad}}}}}"#);
+        let mut socket = MockSocket::new(&[&hello, READY]);
+        let err = handshake(&mut socket, &target(), Intro::Identify)
+            .await
+            .expect_err("zero/tiny heartbeat_interval must fail");
+        assert!(matches!(err, GatewayError::Protocol(_)), "{bad}: {err}");
+    }
+}
