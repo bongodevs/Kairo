@@ -2,7 +2,7 @@ use std::future::Future;
 
 use tokio::sync::mpsc;
 
-use super::disconnect::{CLOSE_RECONNECT, Disconnect};
+use super::disconnect::{CLOSE_RECONNECT, CLOSE_SESSION_LOST, Disconnect};
 use super::error::ConnectionError;
 use super::path::{Path, transport};
 use super::session::Session;
@@ -32,13 +32,13 @@ impl<S: Socket> super::Connection<S> {
                 return Ok(closing);
             };
             let delay = reconnect_delay(self.session.retry.attempts().saturating_sub(1));
-            tracing::warn!(
+            tracing::debug!(
                 code = closing.code,
                 reason = %closing.reason,
                 remote = closing.by_remote,
                 ?intro,
                 ?delay,
-                "voice gateway closed, dialing another one"
+                "voice gateway closed, backing off before reconnect"
             );
             let controls = self.controls.as_mut().ok_or(ConnectionError::AlreadyRun)?;
             if let Waiting::Close(close) = while_controlled(
@@ -52,6 +52,23 @@ impl<S: Socket> super::Connection<S> {
             {
                 self.controls = None;
                 return Ok(close);
+            }
+            if closing.code == CLOSE_SESSION_LOST {
+                tracing::info!(
+                    code = closing.code,
+                    reason = %closing.reason,
+                    remote = closing.by_remote,
+                    ?intro,
+                    "voice gateway session lost, dialing another one"
+                );
+            } else {
+                tracing::warn!(
+                    code = closing.code,
+                    reason = %closing.reason,
+                    remote = closing.by_remote,
+                    ?intro,
+                    "voice gateway closed, dialing another one"
+                );
             }
             let target = self.target.clone();
             let controls = self.controls.as_mut().ok_or(ConnectionError::AlreadyRun)?;

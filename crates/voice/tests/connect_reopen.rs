@@ -406,3 +406,31 @@ async fn ready_before_udp_discovery_failure_marks_session_resumable() {
     assert_eq!(closing, Disconnect::remote(1000, "recovered"));
     drop(dead_udp);
 }
+
+#[tokio::test]
+async fn session_loss_4006_superseded_by_disconnect_during_backoff_skips_reidentify() {
+    let voice = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server = voice.local_addr().unwrap();
+    let (dialled, saw) = mpsc::channel(1);
+    drop(saw);
+    let mut network = Reconnects { server, next: VecDeque::new(), dialled, intros: Vec::new() };
+    let (mut connection, gateway) = driven(server).await;
+    let lifecycle = connection.lifecycle();
+    gateway
+        .send(Inbound::Closed(4006, "Session is no longer valid.".into()))
+        .await
+        .expect("pump input");
+    let driver = tokio::spawn(async move {
+        let closing =
+            connection.pump_retrying(&mut NoFrames, &mut network).await.expect("supervisor");
+        (closing, network.intros)
+    });
+    tokio::task::yield_now().await;
+    lifecycle.disconnect().await.expect("queue open");
+    let (closing, intros) = tokio::time::timeout(Duration::from_millis(100), driver)
+        .await
+        .expect("disconnect does not wait for 4006 backoff")
+        .expect("driver task");
+    assert_eq!(closing, Disconnect::local(1000, ""));
+    assert!(intros.is_empty(), "superseded 4006 must not dial Intro::Identify: {intros:?}");
+}

@@ -2,7 +2,7 @@ use crate::gateway::{CloseAction, Intro, close_action};
 
 pub(crate) const CLOSE_NORMAL: u16 = 1000;
 pub(crate) const CLOSE_INTERNAL: u16 = 4000;
-const CLOSE_SESSION_LOST: u16 = 4006;
+pub(crate) const CLOSE_SESSION_LOST: u16 = 4006;
 pub(crate) const CLOSE_ABNORMAL: u16 = 1006;
 pub(crate) const CLOSE_RECONNECT: u16 = 4900;
 pub(crate) const RECONNECT_REASON: &str = "Kairo: reconnect";
