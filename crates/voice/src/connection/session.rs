@@ -29,6 +29,7 @@ pub(crate) struct Session {
     pub(super) phase: Phase,
     pub(super) ssrc: u32,
     pub(super) mask: u8,
+    preferred_mask: u8,
     pub(super) send_stop: bool,
     pub(super) retry: Retry,
     mask_dirty: bool,
@@ -54,6 +55,7 @@ impl Session {
             phase: Phase::AwaitingSession,
             ssrc,
             mask: 0,
+            preferred_mask: SPEAKING_MICROPHONE,
             send_stop,
             retry,
             mask_dirty: false,
@@ -79,7 +81,10 @@ impl Session {
     }
 
     pub(crate) fn ready_to_send(&self) -> bool {
-        self.phase == Phase::Ready && (self.dave.protocol_version() == 0 || self.dave.can_encrypt())
+        self.phase == Phase::Ready
+            && (self.dave.protocol_version() == 0
+                || self.dave.is_downgraded()
+                || self.dave.can_encrypt())
     }
 
     pub(super) fn on_pump<S: FrameSource>(
@@ -91,7 +96,10 @@ impl Session {
     ) -> Result<Handled, ConnectionError> {
         let mut end = None;
         let replies = match pump {
-            Pump::Control(Command::Speak(mask)) => self.set_mask(mask)?,
+            Pump::Control(Command::Speak(mask)) => {
+                self.preferred_mask = if mask != 0 { mask } else { SPEAKING_MICROPHONE };
+                self.set_mask(mask)?
+            }
             Pump::Control(Command::Produce) => {
                 media.pacing.arm();
                 Vec::new()
@@ -106,7 +114,7 @@ impl Session {
                 if keep_pacing {
                     media.pacing.advance();
                     if spoke && self.mask == 0 {
-                        self.set_mask(SPEAKING_MICROPHONE)?
+                        self.set_mask(self.preferred_mask)?
                     } else {
                         Vec::new()
                     }
@@ -232,6 +240,7 @@ impl Session {
     ) -> Option<Disconnect> {
         match command {
             Command::Speak(mask) => {
+                self.preferred_mask = if mask != 0 { mask } else { SPEAKING_MICROPHONE };
                 if mask != self.mask {
                     self.mask = mask;
                     self.mask_dirty = mask != 0 || self.send_stop;

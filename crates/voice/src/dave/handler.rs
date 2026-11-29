@@ -42,6 +42,10 @@ impl super::DaveHandler {
         self.protocol_version
     }
 
+    pub(crate) fn is_downgraded(&self) -> bool {
+        self.downgraded
+    }
+
     pub(crate) fn encrypt_opus_into(&mut self, packet: &[u8], out: &mut Vec<u8>) -> Option<()> {
         let session = self.session.as_mut()?;
         session.encrypt_into(MediaType::AUDIO, Codec::OPUS, packet, out).ok()

@@ -2,7 +2,7 @@ use std::future::Future;
 
 use tokio::sync::mpsc;
 
-use super::disconnect::Disconnect;
+use super::disconnect::{CLOSE_RECONNECT, Disconnect};
 use super::error::ConnectionError;
 use super::path::{Path, transport};
 use super::session::Session;
@@ -48,6 +48,7 @@ impl<S: Socket> super::Connection<S> {
                 &mut self.media,
             )
             .await
+                && close.code != CLOSE_RECONNECT
             {
                 self.controls = None;
                 return Ok(close);
@@ -62,11 +63,20 @@ impl<S: Socket> super::Connection<S> {
             )
             .await;
             closing = match reopened {
+                Waiting::Close(close) if close.code == CLOSE_RECONNECT => {
+                    closing = close;
+                    continue;
+                }
                 Waiting::Close(close) => {
                     self.controls = None;
                     return Ok(close);
                 }
-                Waiting::Done(Err(err)) => closing_after(err),
+                Waiting::Done(Err(failure)) => {
+                    if failure.saw_ready {
+                        self.session.retry.saw_ready();
+                    }
+                    closing_after(failure.err)
+                }
                 Waiting::Done(Ok(Reopened::Resumed(gateway))) => match self.resume(gateway).await {
                     Err(err) => closing_after(err),
                     Ok(()) => match self.pump(source).await {
@@ -157,16 +167,53 @@ pub(super) enum Reopened<S> {
     Ready(Gateway<S>, Path),
 }
 
+pub(super) struct RedialError {
+    pub(super) err: ConnectionError,
+    pub(super) saw_ready: bool,
+}
+
+impl From<GatewayError> for RedialError {
+    fn from(err: GatewayError) -> Self {
+        Self { err: err.into(), saw_ready: false }
+    }
+}
+
+impl From<ConnectionError> for RedialError {
+    fn from(err: ConnectionError) -> Self {
+        Self { err, saw_ready: false }
+    }
+}
+
 pub(super) trait Redial<S> {
     fn redial(
         &mut self,
         target: &VoiceTarget,
         intro: Intro,
-    ) -> impl std::future::Future<Output = Result<Reopened<S>, ConnectionError>>;
+    ) -> impl std::future::Future<Output = Result<Reopened<S>, RedialError>>;
 }
 
 pub(super) struct Network {
     pub(super) config: VoiceConfig,
+}
+
+pub(super) async fn open_reopened<S: Socket>(
+    mut gateway: Gateway<S>,
+    intro: Intro,
+    config: &VoiceConfig,
+) -> Result<Reopened<S>, RedialError> {
+    match (intro, gateway.opening().clone()) {
+        (Intro::Resume(_), Opening::Resumed) => Ok(Reopened::Resumed(gateway)),
+        (_, Opening::Ready(ready)) => {
+            let path = gateway
+                .drive_while(transport(&ready, config))
+                .await
+                .map_err(|err| RedialError { err, saw_ready: true })?;
+            Ok(Reopened::Ready(gateway, path))
+        }
+        (Intro::Identify, Opening::Resumed) => Err(RedialError::from(GatewayError::Protocol(
+            "identify was acknowledged as a resume".into(),
+        ))),
+    }
 }
 
 impl Redial<GatewaySocket> for Network {
@@ -174,18 +221,9 @@ impl Redial<GatewaySocket> for Network {
         &mut self,
         target: &VoiceTarget,
         intro: Intro,
-    ) -> Result<Reopened<GatewaySocket>, ConnectionError> {
-        let mut gateway = Gateway::connect(target, intro, &self.config).await?;
-        match (intro, gateway.opening().clone()) {
-            (Intro::Resume(_), Opening::Resumed) => Ok(Reopened::Resumed(gateway)),
-            (_, Opening::Ready(ready)) => {
-                let path = gateway.drive_while(transport(&ready, &self.config)).await?;
-                Ok(Reopened::Ready(gateway, path))
-            }
-            (Intro::Identify, Opening::Resumed) => {
-                Err(GatewayError::Protocol("identify was acknowledged as a resume".into()).into())
-            }
-        }
+    ) -> Result<Reopened<GatewaySocket>, RedialError> {
+        let gateway = Gateway::connect(target, intro, &self.config).await?;
+        open_reopened(gateway, intro, &self.config).await
     }
 }
 

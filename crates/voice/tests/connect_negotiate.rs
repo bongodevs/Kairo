@@ -264,3 +264,20 @@ fn voice_backend_version_payload_is_op16() {
     assert_eq!(v["op"], 16);
     assert_eq!(v["d"], json!({}));
 }
+
+#[tokio::test]
+async fn downgraded_dave_upgrade_keeps_passthrough_gate_open() {
+    let description = session_description(0, &[7u8; KEY_LEN], XCHACHA_MODE);
+    let mut connection = attached(vec![
+        text(&description),
+        text(r#"{"op":24,"d":{"epoch":1,"protocol_version":1}}"#),
+    ])
+    .await;
+    let code = connection.run().await.expect("pump ends on EOF").code;
+    assert_eq!(code, 1006);
+    assert_eq!(connection.phase(), Phase::Ready);
+    assert!(
+        connection.ready_to_send(),
+        "upgrading from a downgraded session must keep passthrough open until transition executes"
+    );
+}

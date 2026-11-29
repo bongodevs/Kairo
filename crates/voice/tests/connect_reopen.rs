@@ -299,3 +299,110 @@ async fn rebind_syncs_runtime_deafen_and_clears_unwanted_video_ssrcs() {
         "unwanted_video_ssrcs from old session must be cleared on rebind; got {sink_wants_msgs:?}"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn reconnect_request_during_backoff_dials_instead_of_stopping() {
+    let voice = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server = voice.local_addr().unwrap();
+    let (second, queue) = mpsc::channel(8);
+    let (dialled, mut saw) = mpsc::channel(4);
+    let mut network = Reconnects {
+        server,
+        next: VecDeque::from([(7u32, true, Vec::new(), queue)]),
+        dialled,
+        intros: Vec::new(),
+    };
+    let (mut connection, gateway) = driven(server).await;
+    let lifecycle = connection.lifecycle();
+    gateway.send(Inbound::Closed(4015, "retry".into())).await.expect("pump input");
+    let driver = tokio::spawn(async move {
+        let closing =
+            connection.pump_retrying(&mut NoFrames, &mut network).await.expect("supervisor");
+        (closing, network.intros)
+    });
+    tokio::task::yield_now().await;
+    lifecycle.reconnect().await.expect("queue open");
+    saw.recv().await.expect("second gateway should be dialled instead of stopping");
+    second.send(Inbound::Closed(1000, "done".into())).await.expect("close");
+    let (closing, intros) = driver.await.expect("driver finishes");
+    assert_eq!(closing, Disconnect::remote(1000, "done"));
+    assert_eq!(intros.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ready_before_udp_discovery_failure_marks_session_resumable() {
+    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let udp_addr = udp.local_addr().unwrap();
+    let udp_port = udp_addr.port();
+    let dead_udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let dead_port = dead_udp.local_addr().unwrap().port();
+
+    let server_task = tokio::spawn(async move {
+        let mut pkt = [0u8; 74];
+        if let Ok((74, from)) = udp.recv_from(&mut pkt).await {
+            pkt[0..2].copy_from_slice(&[0, 2]);
+            let ip = from.ip().to_string();
+            pkt[8..8 + ip.len()].copy_from_slice(ip.as_bytes());
+            pkt[72..74].copy_from_slice(&from.port().to_be_bytes());
+            let _ = udp.send_to(&pkt, from).await;
+        }
+    });
+
+    struct DiscoveryRedial {
+        scripts: VecDeque<(Vec<Inbound>, mpsc::Receiver<Inbound>)>,
+    }
+
+    impl Redial<LiveSocket> for DiscoveryRedial {
+        async fn redial(
+            &mut self,
+            target: &VoiceTarget,
+            intro: Intro,
+        ) -> Result<Reopened<LiveSocket>, crate::connection::reopen::RedialError> {
+            let (frames, queue) = self.scripts.pop_front().expect("script for attempt");
+            let gateway = Gateway::establish(
+                LiveSocket::new(frames, queue),
+                target,
+                intro,
+                VoiceConfig::default(),
+            )
+            .await?;
+            crate::connection::reopen::open_reopened(gateway, intro, &VoiceConfig::default()).await
+        }
+    }
+
+    let (_tx0, q1) = mpsc::channel(4);
+    let (tx1, rx1) = mpsc::channel(4);
+    let (mut connection, gateway) = driven(udp_addr).await;
+    let key = session_description(0, &[0x5au8; KEY_LEN], XCHACHA_MODE);
+    gateway.send(text(&key)).await.unwrap();
+    // Initial session gets 4006 (clears Retry::resumable, triggers Intro::Identify on attempt 1).
+    gateway.send(Inbound::Closed(4006, "session lost".into())).await.unwrap();
+
+    // Attempt 1 receives OP_HELLO + OP_READY, then closes 4006 before UDP discovery finishes.
+    let attempt1 = vec![
+        text(r#"{"op":8,"d":{"heartbeat_interval":45000}}"#),
+        text(&format!(
+            r#"{{"op":2,"seq":1,"d":{{"ip":"127.0.0.1","port":{dead_port},"ssrc":2,"modes":["{XCHACHA_MODE}"]}}}}"#
+        )),
+        Inbound::Closed(4006, "lost during discovery".into()),
+    ];
+    // Attempt 2 is only allowed if Attempt 1's OP_READY restored Retry::resumable = true.
+    let attempt2 = vec![
+        text(r#"{"op":8,"d":{"heartbeat_interval":45000}}"#),
+        text(&format!(
+            r#"{{"op":2,"seq":1,"d":{{"ip":"127.0.0.1","port":{udp_port},"ssrc":3,"modes":["{XCHACHA_MODE}"]}}}}"#
+        )),
+    ];
+    let mut redial = DiscoveryRedial { scripts: VecDeque::from([(attempt1, q1), (attempt2, rx1)]) };
+    let driver = tokio::spawn(async move {
+        connection
+            .pump_retrying(&mut NoFrames, &mut redial)
+            .await
+            .expect("pump_retrying should recover after OP_READY")
+    });
+    server_task.await.unwrap();
+    tx1.send(Inbound::Closed(1000, "recovered".into())).await.unwrap();
+    let closing = driver.await.unwrap();
+    assert_eq!(closing, Disconnect::remote(1000, "recovered"));
+    drop(dead_udp);
+}
