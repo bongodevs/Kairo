@@ -19,6 +19,15 @@ pub(super) struct Biquad {
 
 impl Biquad {
     pub(super) fn new(config: PassConfig, kind: PassKind) -> Self {
+        if config.cutoff_hz >= SAMPLE_RATE / 2 {
+            return Self {
+                b: [1.0, 0.0, 0.0],
+                a: [0.0, 0.0],
+                input: [[0.0; 2]; 2],
+                output: [[0.0; 2]; 2],
+                boost: config.boost,
+            };
+        }
         let omega = std::f64::consts::TAU * f64::from(config.cutoff_hz) / f64::from(SAMPLE_RATE);
         let cos = omega.cos();
         let alpha = omega.sin() / (2.0 * Q);
