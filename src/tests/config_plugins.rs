@@ -78,11 +78,21 @@ fn removed_plugin_keys_are_rejected_instead_of_ignored() {
         "[[plugin]]\nname = \"demo\"\nasset = \"demo.so\"\n",
         "[[plugin]]\nname = \"demo\"\nsha256 = \"abc\"\n",
         "[[plugin]]\nname = \"demo\"\nallow-unverified = true\n",
+        "[[plugin]]\nname = \"demo\"\nallow_missing_checksum = true\n",
         "[[plugin]]\nname = \"demo\"\nfile = \"demo.so\"\n",
         "[[plugin]]\nname = \"demo\"\nenabled = false\n",
     ] {
         assert!(toml::from_str::<Config>(document).is_err(), "{document}");
     }
+}
+
+#[test]
+fn allow_missing_checksum_uses_camel_case() {
+    let config = parse(
+        "[[plugin]]\nname = \"demo\"\nrepo = \"owner/demo\"\ntag = \"v1\"\nallowMissingChecksum = true\n",
+    );
+    config.validate().expect("valid");
+    assert!(config.plugins[0].allow_missing_checksum);
 }
 
 #[test]

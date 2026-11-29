@@ -20,7 +20,13 @@ fn root(name: &str) -> std::path::PathBuf {
 }
 
 fn config(name: &str) -> PluginConfig {
-    PluginConfig { name: name.into(), repo: None, tag: None, config: toml::Table::new() }
+    PluginConfig {
+        name: name.into(),
+        repo: None,
+        tag: None,
+        allow_missing_checksum: false,
+        config: toml::Table::new(),
+    }
 }
 
 #[tokio::test]

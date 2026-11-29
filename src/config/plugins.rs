@@ -14,6 +14,8 @@ pub struct PluginConfig {
     pub repo: Option<String>,
     #[serde(default)]
     pub tag: Option<String>,
+    #[serde(default, rename = "allowMissingChecksum")]
+    pub allow_missing_checksum: bool,
     #[serde(default)]
     pub config: toml::Table,
 }
