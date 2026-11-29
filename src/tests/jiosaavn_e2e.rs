@@ -246,7 +246,13 @@ fn plugin_config(endpoint: &Url, mirror: bool) -> PluginConfig {
     jiosaavn.insert(String::from("mirror"), toml::Value::Boolean(mirror));
     let mut config = toml::Table::new();
     config.insert(String::from("jiosaavn"), toml::Value::Table(jiosaavn));
-    PluginConfig { name: String::from("sources"), repo: None, tag: None, config }
+    PluginConfig {
+        name: String::from("sources"),
+        repo: None,
+        tag: None,
+        allow_missing_checksum: false,
+        config,
+    }
 }
 
 async fn install_fixture(config: &PluginConfig, root: &std::path::Path) {

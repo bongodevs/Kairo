@@ -152,8 +152,13 @@ async fn row(label: &'static str, call: Call) -> Row {
 }
 
 async fn sources(root: &Path, plugin: &Path) -> (PluginManager, Arc<Sources>) {
-    let mut config =
-        PluginConfig { name: PLUGIN.into(), repo: None, tag: None, config: Default::default() };
+    let mut config = PluginConfig {
+        name: PLUGIN.into(),
+        repo: None,
+        tag: None,
+        allow_missing_checksum: false,
+        config: Default::default(),
+    };
     config.config.insert(String::from("enabled"), toml::Value::Boolean(true));
     tokio::fs::copy(plugin, config.install_path(root)).await.expect("install template plugin");
 
