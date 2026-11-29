@@ -8,6 +8,7 @@ pub const MAX_ECHO_SECONDS: f32 = 2.0;
 const MIN_FACTOR: f64 = 0.25;
 const MAX_FACTOR: f64 = 4.0;
 const MAX_VIBRATO_HZ: f32 = 14.0;
+const NYQUIST_HZ: u32 = 24_000;
 
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -16,7 +17,7 @@ pub enum FilterError {
     InvalidFilterVolume,
     #[error("equalizer gain must be finite")]
     InvalidEqualizerGain,
-    #[error("karaoke parameters must be finite")]
+    #[error("karaoke parameters must be finite and filter width must be non-negative")]
     InvalidKaraoke,
     #[error("timescale speed, pitch, and rate must be finite and greater than zero")]
     InvalidTimescale,
@@ -42,7 +43,7 @@ pub enum FilterError {
     InvalidChannelMix,
     #[error("low pass smoothing must be finite and greater than 1.0")]
     InvalidLowPass,
-    #[error("pass boost factor must be finite and greater than zero")]
+    #[error("pass cutoff must be below 24000 Hz and boost must be finite and greater than zero")]
     InvalidPass,
     #[error("normalization amplitude must be finite and between zero and one")]
     InvalidNormalization,
@@ -271,7 +272,7 @@ impl PassConfig {
     }
 
     pub fn validate(self) -> Result<(), FilterError> {
-        if !self.boost.is_finite() || self.boost <= 0.0 {
+        if !self.boost.is_finite() || self.boost <= 0.0 || self.cutoff_hz >= NYQUIST_HZ {
             return Err(FilterError::InvalidPass);
         }
         Ok(())
@@ -392,6 +393,7 @@ impl KaraokeConfig {
             || !self.mono_level.is_finite()
             || !self.filter_band.is_finite()
             || !self.filter_width.is_finite()
+            || self.filter_width < 0.0
         {
             return Err(FilterError::InvalidKaraoke);
         }

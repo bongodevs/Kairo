@@ -45,11 +45,11 @@ impl Karaoke {
 
     fn update_coefficients(&mut self) {
         let rate = f64::from(SAMPLE_RATE);
-        let width = f64::from(self.config.filter_width);
+        let width = f64::from(self.config.filter_width).max(0.0);
         let band = f64::from(self.config.filter_band);
         let c = (-2.0 * std::f64::consts::PI * width / rate).exp();
         let b = -4.0 * c / (1.0 + c) * (2.0 * std::f64::consts::PI * band / rate).cos();
-        let a = (1.0 - b * b / (4.0 * c)).sqrt() * (1.0 - c);
+        let a = (1.0 - b * b / (4.0 * c)).max(0.0).sqrt() * (1.0 - c);
         self.a = a as f32;
         self.b = b as f32;
         self.c = c as f32;

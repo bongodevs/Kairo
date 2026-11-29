@@ -178,3 +178,25 @@ fn frequency(samples: &[f32]) -> f64 {
         .count();
     crossings as f64 * f64::from(crate::SAMPLE_RATE) / (end - start) as f64
 }
+
+#[test]
+fn negative_karaoke_filter_width_is_rejected_and_does_not_blow_up() {
+    let config =
+        KaraokeConfig { level: 1.0, mono_level: 1.0, filter_band: 220.0, filter_width: -500.0 };
+    let filters = Filters { karaoke: Some(config), ..Filters::default() };
+    let mut karaoke = Karaoke::new(config);
+    let mut samples = vec![0.0_f32; 4_096];
+    samples[0] = 1.0;
+    samples[1] = 1.0;
+    karaoke.process(&mut samples);
+    assert!(
+        filters.validate().is_err() || samples.iter().all(|s| s.is_finite()),
+        "negative filter_width passed validation and blew up karaoke output to {:?}",
+        samples.last().copied()
+    );
+    assert!(
+        filters.validate().is_err(),
+        "negative filter_width must fail validation; output last={:?}",
+        samples.last().copied()
+    );
+}
