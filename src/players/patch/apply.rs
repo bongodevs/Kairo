@@ -277,24 +277,21 @@ pub(crate) async fn patch_player(
                 track.set_user_data(user_data);
             }
         }
-        if player
-            .player()
-            .set_end_time(match end_time {
-                Omissible::Present(Some(end)) => u64::try_from(end).ok().map(Millis::new),
-                _ => None,
-            })
-            .await
-            .is_err()
-        {
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
+        let resolved_end_time = match end_time {
+            Omissible::Present(Some(end)) => u64::try_from(end).ok().map(Millis::new),
+            _ => None,
+        };
         let started = track.is_some();
         let played_source =
             track.as_ref().map(|track| source_name(track).to_owned()).unwrap_or_default();
         let played_reference = track.as_ref().map(|track| track.reference().clone());
         let played_track = track.as_ref().map(Track::make_clone);
         let result = match track {
-            Some(track) => player.player().play(track, false).await.map(|_| ()),
+            Some(track) => player
+                .player()
+                .play_with_end_time(track, false, resolved_end_time)
+                .await
+                .map(|_| ()),
             None => player.player().stop().await,
         };
         let placeholder = played_reference

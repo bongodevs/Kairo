@@ -268,3 +268,24 @@ async fn track_replacement_keeps_old_audio_until_replacement_frame() {
     cleanup(&first).await;
     cleanup(&second).await;
 }
+
+#[tokio::test]
+async fn direct_play_replacement_clears_previous_end_time() {
+    let (player, _frames, guard, first) = player(48_000 * 5, false).await;
+    let second = fixture(48_000 * 5).await;
+    player.play(first.clone(), false).await.expect("play first");
+    player.set_end_time(Some(Millis::new(200))).await.expect("end time");
+    assert_eq!(player.state().await.expect("state").end_time, Some(Millis::new(200)));
+
+    player.play(second.clone(), false).await.expect("play second");
+    assert_eq!(
+        player.state().await.expect("state").end_time,
+        None,
+        "endTime from previous track leaked across direct Player::play replacement"
+    );
+
+    player.stop().await.expect("stop");
+    guard.shutdown().await.expect("shutdown");
+    cleanup(&first).await;
+    cleanup(&second).await;
+}

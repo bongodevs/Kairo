@@ -65,3 +65,26 @@ fn source(bytes: Vec<u8>) -> OpenedSource {
         Cursor::new(bytes),
     )
 }
+
+#[tokio::test]
+async fn seek_within_initial_trim_still_skips_priming_samples() {
+    let bytes = FIXTURE.to_vec();
+    let runtime = Handle::current();
+    let total_frames = tokio::task::spawn_blocking(move || {
+        let mut decoder = BlockingDecoder::open(source(bytes), runtime)?;
+        assert!(decoder.seek(kairo_core::Millis::new(10))?);
+        let mut frames = 0u64;
+        while let Some(block) = decoder.next_block()? {
+            frames += block.frames as u64;
+        }
+        Ok::<_, DecodeError>(frames)
+    })
+    .await
+    .expect("decode worker")
+    .expect("seek within initial trim");
+
+    assert!(
+        total_frames <= PRESENTED_FRAMES,
+        "priming samples must not leak when seeking inside initial_trim (got {total_frames}, max {PRESENTED_FRAMES})"
+    );
+}

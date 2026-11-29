@@ -146,10 +146,8 @@ impl HttpSource {
     ) -> Result<SourceResult, SourceError> {
         let identifier = reference.identifier().to_owned();
         let client = self.client()?;
-        let mut request = client.get(reference.identifier());
-        for (name, value) in headers {
-            request = request.header(name.as_str(), value.as_str());
-        }
+        let stream_headers: Arc<[(String, String)]> = Arc::from(headers);
+        let request = super::stream::apply_headers(client.get(reference.identifier()), headers);
         let response = request.send().await.map_err(|source| SourceError::HttpRequest {
             identifier: identifier.clone(),
             source,
@@ -200,8 +198,13 @@ impl HttpSource {
         };
         let url = response.url().clone();
         let mut hints = SourceHints { mime_type, file_extension: extension(&url) };
-        let mut stream =
-            HttpStream::new(client.clone(), url.clone(), response_body(response), content_length);
+        let mut stream = HttpStream::new(
+            client.clone(),
+            url.clone(),
+            Arc::clone(&stream_headers),
+            response_body(response),
+            content_length,
+        );
         stream
             .prime(PLAYLIST_SCAN_BYTES)
             .await
@@ -222,7 +225,8 @@ impl HttpSource {
                 Some(PlaylistTarget::Hls) => {
                     hints.mime_type = Some(String::from("audio/aac"));
                     hints.file_extension = Some(String::from("aac"));
-                    let hls = HlsStream::new(client.clone(), url, text);
+                    let hls =
+                        HlsStream::new(client.clone(), url, Arc::clone(&stream_headers), text);
                     let updates: SourceMetadataUpdates =
                         Arc::new(Mutex::new(SourceMetadata::default()));
                     let stream = TsToAdts::with_metadata(hls, updates.clone());

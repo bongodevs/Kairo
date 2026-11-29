@@ -26,7 +26,13 @@ impl Normalization {
         if !self.adaptive {
             self.peak = 0.0;
         }
-        for frame in samples.as_chunks::<CHANNELS>().0 {
+        for frame in samples.as_chunks_mut::<CHANNELS>().0 {
+            for sample in frame.iter_mut() {
+                if !sample.is_finite() {
+                    *sample =
+                        if sample.is_nan() { 0.0 } else { self.max_amplitude.copysign(*sample) };
+                }
+            }
             self.peak = self.peak.max(frame[0].abs()).max(frame[1].abs());
         }
         if self.peak > self.max_amplitude {

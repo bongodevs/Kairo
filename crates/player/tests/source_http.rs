@@ -517,3 +517,39 @@ async fn text_playlist_formats_redirect_to_their_first_track() {
     let requests = server.await.expect("server task");
     assert_eq!(requests.len(), 3);
 }
+
+#[tokio::test]
+async fn open_with_headers_keeps_custom_headers_across_range_seeks() {
+    let total = 600_000;
+    let seek_pos = 512 * 1024 + 1;
+    let (address, server) = server_owned(vec![
+        format!("HTTP/1.1 200 OK\r\nContent-Type: audio/ogg\r\nContent-Length: {total}\r\nConnection: close\r\n\r\na"),
+        format!(
+            "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/ogg\r\nContent-Range: bytes {seek_pos}-{}/{total}\r\nContent-Length: 4\r\nConnection: close\r\n\r\nzkqw",
+            seek_pos + 3
+        ),
+    ])
+    .await;
+
+    let source = HttpSource::new().expect("client");
+    let headers = vec![(String::from("x-custom-auth"), String::from("top-secret"))];
+    let mut opened = source
+        .open_with_headers(SourceReference::new(format!("http://{address}/audio")), &headers)
+        .await
+        .expect("open")
+        .expect("opened");
+    let mut four = [0u8; 4];
+    opened.seek(SeekFrom::Start(seek_pos as u64)).await.expect("seek");
+    read_exact(&mut opened, &mut four).await;
+    assert_eq!(&four, b"zkqw");
+
+    let requests = server.await.expect("server");
+    assert_eq!(requests.len(), 2);
+    for (idx, req) in requests.iter().enumerate() {
+        let req_text = String::from_utf8_lossy(req).to_ascii_lowercase();
+        assert!(
+            req_text.contains("x-custom-auth: top-secret"),
+            "request #{idx} dropped custom header: {req_text}"
+        );
+    }
+}

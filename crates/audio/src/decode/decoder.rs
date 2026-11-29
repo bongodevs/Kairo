@@ -180,7 +180,8 @@ impl BlockingDecoder {
         if !self.info.seekable {
             return Ok(false);
         }
-        self.format
+        let seeked = self
+            .format
             .seek(
                 SeekMode::Accurate,
                 SeekTo::Time {
@@ -190,7 +191,19 @@ impl BlockingDecoder {
             )
             .map_err(|source| DecodeError::Seek { source })?;
         self.decoder = make_decoder(&self.selected.params)?;
-        self.trim_remaining = if position.get() == 0 { self.initial_trim } else { 0 };
+        self.trim_remaining = if position.get() == 0 {
+            self.initial_trim
+        } else if let (Some(nanos), Some(rate)) = (
+            packet_nanos(self.selected.time_base, self.selected.start, seeked.actual_ts),
+            self.selected.params.sample_rate,
+        ) {
+            let landed_nanos = u128::try_from(nanos.max(0)).unwrap_or(0);
+            let landed_samples = usize::try_from((landed_nanos * u128::from(rate)) / 1_000_000_000)
+                .unwrap_or(usize::MAX);
+            self.initial_trim.saturating_sub(landed_samples)
+        } else {
+            0
+        };
         self.presentation_remaining = self.presentation.map(|presentation| {
             if position.get() == 0 || presentation.sample_rate == 0 {
                 return presentation.total;

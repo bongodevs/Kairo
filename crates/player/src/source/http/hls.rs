@@ -1,6 +1,7 @@
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant};
 
@@ -8,7 +9,7 @@ use reqwest::{Client, Url};
 use tokio::io::{AsyncRead, ReadBuf};
 
 use super::source::{HlsManifest, HlsSegment, parse_hls};
-use super::stream::{Body, read_bounded, response_body};
+use super::stream::{Body, apply_headers, read_bounded, response_body};
 const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 const SEGMENT_WAIT_STEP: Duration = Duration::from_millis(200);
 
@@ -30,6 +31,7 @@ enum ReadState {
 pub(crate) struct HlsStream {
     client: Client,
     origin_url: Url,
+    headers: Arc<[(String, String)]>,
     playlist_url: Option<Url>,
     initial_manifest: Option<String>,
     last_segment: Option<Url>,
@@ -37,10 +39,16 @@ pub(crate) struct HlsStream {
 }
 
 impl HlsStream {
-    pub(crate) fn new(client: Client, origin_url: Url, initial_manifest: String) -> Self {
+    pub(crate) fn new(
+        client: Client,
+        origin_url: Url,
+        headers: Arc<[(String, String)]>,
+        initial_manifest: String,
+    ) -> Self {
         Self {
             client,
             origin_url,
+            headers,
             playlist_url: None,
             initial_manifest: Some(initial_manifest),
             last_segment: None,
@@ -51,12 +59,14 @@ impl HlsStream {
     fn begin_load(&mut self) {
         let client = self.client.clone();
         let origin_url = self.origin_url.clone();
+        let headers = Arc::clone(&self.headers);
         let playlist_url = self.playlist_url.clone();
         let initial_manifest = self.initial_manifest.take();
         let last_segment = self.last_segment.clone();
         self.state = ReadState::Loading(Box::pin(load_segment(
             client,
             origin_url,
+            headers,
             playlist_url,
             initial_manifest,
             last_segment,
@@ -99,16 +109,17 @@ impl AsyncRead for HlsStream {
 async fn load_segment(
     client: Client,
     origin_url: Url,
+    headers: Arc<[(String, String)]>,
     playlist_url: Option<Url>,
     initial_manifest: Option<String>,
     last_segment: Option<Url>,
 ) -> io::Result<Option<LoadedSegment>> {
     let (playlist_url, mut manifest) = match playlist_url {
         Some(url) => {
-            let manifest = fetch_manifest(&client, &url).await?;
+            let manifest = fetch_manifest(&client, &url, &headers).await?;
             (url, manifest)
         }
-        None => resolve_media_playlist(&client, origin_url, initial_manifest).await?,
+        None => resolve_media_playlist(&client, origin_url, &headers, initial_manifest).await?,
     };
     let started = Instant::now();
 
@@ -119,8 +130,10 @@ async fn load_segment(
             return Err(io::Error::other("nested HLS master playlists are not supported"));
         };
         if let Some(segment) = choose_segment(&segments, last_segment.as_ref()) {
-            let response =
-                client.get(segment.url.clone()).send().await.map_err(io::Error::other)?;
+            let response = apply_headers(client.get(segment.url.clone()), &headers)
+                .send()
+                .await
+                .map_err(io::Error::other)?;
             let status = response.status().as_u16();
             if !matches!(status, 200 | 203 | 206) {
                 return Err(io::Error::other(format!(
@@ -137,24 +150,25 @@ async fn load_segment(
             return Ok(None);
         }
         tokio::time::sleep(SEGMENT_WAIT_STEP).await;
-        manifest = fetch_manifest(&client, &playlist_url).await?;
+        manifest = fetch_manifest(&client, &playlist_url, &headers).await?;
     }
 }
 
 async fn resolve_media_playlist(
     client: &Client,
     mut url: Url,
+    headers: &[(String, String)],
     initial_manifest: Option<String>,
 ) -> io::Result<(Url, String)> {
     let mut manifest = match initial_manifest {
         Some(manifest) => manifest,
-        None => fetch_manifest(client, &url).await?,
+        None => fetch_manifest(client, &url, headers).await?,
     };
     for _ in 0..5 {
         match parse_hls(&manifest, &url).map_err(io::Error::other)? {
             HlsManifest::Master(variant) => {
                 url = variant;
-                manifest = fetch_manifest(client, &url).await?;
+                manifest = fetch_manifest(client, &url, headers).await?;
             }
             HlsManifest::Media { .. } => return Ok((url, manifest)),
         }
@@ -162,8 +176,13 @@ async fn resolve_media_playlist(
     Err(io::Error::other("HLS master redirect limit reached"))
 }
 
-async fn fetch_manifest(client: &Client, url: &Url) -> io::Result<String> {
-    let response = client.get(url.clone()).send().await.map_err(io::Error::other)?;
+async fn fetch_manifest(
+    client: &Client,
+    url: &Url,
+    headers: &[(String, String)],
+) -> io::Result<String> {
+    let response =
+        apply_headers(client.get(url.clone()), headers).send().await.map_err(io::Error::other)?;
     let status = response.status().as_u16();
     if !matches!(status, 200 | 203 | 206) {
         return Err(io::Error::other(format!("HLS manifest request returned status {status}")));

@@ -21,6 +21,7 @@ pub(crate) enum Command {
     Play {
         track: Track,
         no_replace: bool,
+        end_time: Option<Option<Millis>>,
         reply: oneshot::Sender<Result<bool, PlayerError>>,
     },
     Stop {
@@ -110,7 +111,28 @@ impl Player {
         track: impl Into<Track>,
         no_replace: bool,
     ) -> Result<bool, PlayerError> {
-        self.request(|reply| Command::Play { track: track.into(), no_replace, reply }).await
+        self.request(|reply| Command::Play {
+            track: track.into(),
+            no_replace,
+            end_time: None,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn play_with_end_time(
+        &self,
+        track: impl Into<Track>,
+        no_replace: bool,
+        end_time: Option<Millis>,
+    ) -> Result<bool, PlayerError> {
+        self.request(|reply| Command::Play {
+            track: track.into(),
+            no_replace,
+            end_time: Some(end_time),
+            reply,
+        })
+        .await
     }
 
     pub async fn stop(&self) -> Result<(), PlayerError> {
@@ -345,8 +367,8 @@ async fn wait_for_cleanup(wait: Option<std::time::Duration>) {
 
 async fn dispatch(owner: &mut PlayerOwner, command: Command) {
     match command {
-        Command::Play { track, no_replace, reply } => {
-            let _ = reply.send(owner.play(track, no_replace).await);
+        Command::Play { track, no_replace, end_time, reply } => {
+            let _ = reply.send(owner.play(track, no_replace, end_time).await);
         }
         Command::Stop { reply } | Command::Shutdown { reply } => {
             let _ = reply.send(owner.stop_with_reason(TrackEndReason::Stopped).await);

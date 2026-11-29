@@ -172,7 +172,9 @@ impl FrameConsumer {
                 self.state.output_volume.store(volume.level(), Ordering::Relaxed);
                 self.state.output_position.store(meta.position.get(), Ordering::Release);
                 self.state.next_output_position.store(next_position.get(), Ordering::Release);
-                self.state.markers.check_playback(meta.position);
+                if self.generation >= self.state.marker_generation.load(Ordering::Acquire) {
+                    self.state.markers.check_playback(meta.position);
+                }
                 self.produced = true;
                 self.stalled_since = None;
                 self.progress = self.state.worker_progress.load(Ordering::Acquire);
@@ -199,7 +201,9 @@ impl FrameConsumer {
                     self.state
                         .next_output_position
                         .store(position.get().saturating_add(20), Ordering::Release);
-                    self.state.markers.check_playback(position);
+                    if self.generation >= self.state.marker_generation.load(Ordering::Acquire) {
+                        self.state.markers.check_playback(position);
+                    }
                     self.produced = true;
                     self.stalled_since = None;
                     self.progress = self.state.worker_progress.load(Ordering::Acquire);

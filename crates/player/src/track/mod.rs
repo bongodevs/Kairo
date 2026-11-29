@@ -24,6 +24,7 @@ impl PlayerOwner {
         &mut self,
         mut track: Track,
         no_replace: bool,
+        end_time: Option<Option<Millis>>,
     ) -> Result<bool, PlayerError> {
         self.settle().await?;
         if no_replace && self.track.is_some() {
@@ -56,9 +57,10 @@ impl PlayerOwner {
         let replacing = self.track.is_some();
         self.settle().await?;
         self.next = None;
-        let end_time = self.end_time;
+        let staged_end_time = (!replacing).then_some(self.end_time).flatten();
         self.stop_with_reason(TrackEndReason::Replaced).await?;
-        self.end_time = end_time;
+        self.end_time = end_time.unwrap_or(staged_end_time);
+        self.seek_position = None;
         let Playback::Idle(producer) = self.take_playback() else {
             return Err(PlayerError::WorkerGone);
         };

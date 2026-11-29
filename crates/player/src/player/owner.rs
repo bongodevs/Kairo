@@ -30,6 +30,7 @@ pub(crate) struct PlayerOwner {
     pub(crate) track: Option<Track>,
     pub(crate) paused: bool,
     pub(crate) end_time: Option<Millis>,
+    pub(crate) seek_position: Option<Millis>,
     pub(crate) volume: Volume,
     pub(crate) filters: Filters,
     pub(crate) tape: Option<TapeOptions>,
@@ -65,6 +66,7 @@ impl PlayerOwner {
             track: None,
             paused: false,
             end_time: None,
+            seek_position: None,
             volume: Volume::default(),
             filters: Filters::default(),
             tape: None,
@@ -158,7 +160,11 @@ impl PlayerOwner {
     pub(crate) fn current_position(&self) -> Millis {
         self.buffer
             .position()
-            .or_else(|| self.track.as_ref().map(Track::initial_position))
+            .or_else(|| {
+                self.track
+                    .as_ref()
+                    .map(|track| self.seek_position.unwrap_or_else(|| track.initial_position()))
+            })
             .unwrap_or_default()
     }
 
@@ -378,6 +384,7 @@ impl PlayerOwner {
             }
         };
         if sought {
+            self.seek_position = Some(position);
             self.buffer.markers().check_seek(position);
             self.end_seen = self.buffer.end_sequence();
         }
@@ -422,6 +429,7 @@ impl PlayerOwner {
                 return Ok(false);
             };
             state.replace_media(decoder, position);
+            self.seek_position = Some(position);
             self.next = None;
             self.restore_state(*state);
             Ok(true)

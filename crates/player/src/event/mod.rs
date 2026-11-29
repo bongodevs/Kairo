@@ -90,6 +90,7 @@ impl PlayerOwner {
         position: Millis,
     ) -> Result<(), PlayerError> {
         self.end_time = None;
+        self.seek_position = None;
         self.disarm_cleanup();
         if reason != TrackEndReason::Replaced {
             self.buffer.end_track();

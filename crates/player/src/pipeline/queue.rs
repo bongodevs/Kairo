@@ -108,6 +108,9 @@ impl FrameProducer {
     }
 
     pub fn clear_on_insert(&mut self) {
+        let next_gen =
+            self.state.active.load(Ordering::Acquire).max(self.generation).wrapping_add(1);
+        self.state.marker_generation.store(next_gen, Ordering::Release);
         self.clear_on_insert = true;
         self.awaiting_frame();
     }

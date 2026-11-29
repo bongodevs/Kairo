@@ -58,3 +58,40 @@ async fn hls_mpeg_ts_is_loaded_through_the_adts_decoder() {
 
     let _ = server.finish().await;
 }
+
+#[tokio::test]
+async fn hls_open_with_headers_keeps_custom_headers_for_playlists_and_segments() {
+    let server = Server::serve(|request, _| match request_path(request) {
+        "/live.m3u8" => Reply::ok(
+            "application/vnd.apple.mpegurl",
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000\nmedia.m3u8\n",
+        ),
+        "/media.m3u8" => Reply::ok(
+            "application/vnd.apple.mpegurl",
+            "#EXTM3U\n#EXTINF:1,segment\nsegment.ts\n#EXT-X-ENDLIST\n",
+        ),
+        "/segment.ts" => Reply::ok("video/mp2t", crate::test_mpegts::mpeg_ts_adts()),
+        _ => Reply::status(404),
+    })
+    .await;
+
+    let source = HttpSource::new().expect("HTTP source");
+    let headers = vec![(String::from("x-custom-auth"), String::from("hls-secret"))];
+    let mut opened = source
+        .open_with_headers(SourceReference::new(server.url("live.m3u8")), &headers)
+        .await
+        .expect("open")
+        .expect("opened");
+    let mut buf = [0u8; 64];
+    let read = opened.read(&mut buf).await.expect("read hls audio");
+    assert!(read > 0);
+
+    let seen = server.finish().await;
+    assert_eq!(seen.len(), 3, "master, media, and segment requests");
+    for req in seen {
+        assert!(
+            req.to_ascii_lowercase().contains("x-custom-auth: hls-secret"),
+            "HLS sub-request dropped custom header: {req}"
+        );
+    }
+}

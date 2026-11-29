@@ -4,11 +4,12 @@ use std::fmt;
 use std::future::Future;
 use std::io::{self, SeekFrom};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 
 use futures_util::TryStreamExt;
 use reqwest::header::{CONTENT_RANGE, RANGE};
-use reqwest::{Client, Response, Url};
+use reqwest::{Client, RequestBuilder, Response, Url};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, ReadBuf};
 use tokio_util::io::StreamReader;
 
@@ -235,14 +236,25 @@ pub(super) struct OpenedBody {
     pub(super) content_length: Option<u64>,
 }
 
+pub(super) fn apply_headers(
+    mut request: RequestBuilder,
+    headers: &[(String, String)],
+) -> RequestBuilder {
+    for (name, value) in headers {
+        request = request.header(name.as_str(), value.as_str());
+    }
+    request
+}
+
 pub(super) async fn open_at(
     client: Client,
     url: Url,
+    headers: Arc<[(String, String)]>,
     position: u64,
     known_length: Option<u64>,
 ) -> io::Result<OpenedBody> {
     for attempt in 0..CONNECT_ATTEMPTS {
-        let mut request = client.get(url.clone());
+        let mut request = apply_headers(client.get(url.clone()), &headers);
         if position > 0 {
             request = request.header(RANGE, format!("bytes={position}-"));
         }
@@ -315,6 +327,7 @@ enum SeekAction {
 pub(super) struct HttpStream {
     client: Client,
     url: Url,
+    headers: Arc<[(String, String)]>,
     content_length: Option<u64>,
     /// The logical read position the caller sees.
     position: u64,
@@ -330,10 +343,17 @@ pub(super) struct HttpStream {
 }
 
 impl HttpStream {
-    pub(super) fn new(client: Client, url: Url, body: Body, content_length: Option<u64>) -> Self {
+    pub(super) fn new(
+        client: Client,
+        url: Url,
+        headers: Arc<[(String, String)]>,
+        body: Body,
+        content_length: Option<u64>,
+    ) -> Self {
         Self {
             client,
             url,
+            headers,
             content_length,
             position: 0,
             body_position: 0,
@@ -404,10 +424,11 @@ impl HttpStream {
     fn begin_open(&mut self, position: u64) {
         let client = self.client.clone();
         let url = self.url.clone();
+        let headers = Arc::clone(&self.headers);
         let content_length = self.content_length;
         self.state = ReadState::Opening {
             position,
-            future: Box::pin(open_at(client, url, position, content_length)),
+            future: Box::pin(open_at(client, url, headers, position, content_length)),
         };
     }
 
