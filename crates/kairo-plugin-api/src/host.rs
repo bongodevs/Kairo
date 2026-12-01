@@ -35,9 +35,18 @@ const SHUTDOWN_DRAIN: Duration = Duration::from_secs(3);
 /// A host callback future. It runs on the runtime that polls the plugin call.
 pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+type SpawnedTasks = Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>;
+
 struct HostBridge {
     callbacks: Arc<dyn HostCallbacks>,
     runtime: Option<tokio::runtime::Handle>,
+    tasks: SpawnedTasks,
+}
+
+impl HostBridge {
+    fn new(callbacks: Arc<dyn HostCallbacks>, runtime: Option<tokio::runtime::Handle>) -> Self {
+        Self { callbacks, runtime, tasks: Arc::new(Mutex::new(Vec::new())) }
+    }
 }
 
 impl HostService for HostBridge {
@@ -51,11 +60,17 @@ impl HostService for HostBridge {
         let runtime = self.runtime.clone().or_else(|| tokio::runtime::Handle::try_current().ok());
         match runtime {
             Some(runtime) => {
-                runtime.spawn(future);
+                let handle = runtime.spawn(future);
+                let mut tasks = self.tasks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                tasks.retain(|task| !task.is_finished());
+                tasks.push(handle);
             }
-            None => self
-                .callbacks
-                .log(LogLevel::Warn, "host runtime is unavailable; dropped a plugin task"),
+            None => {
+                self.log(
+                    LogLevel::Warn,
+                    "host runtime is unavailable; dropped a plugin task".into(),
+                );
+            }
         }
     }
 
@@ -154,6 +169,7 @@ pub struct LoadedPlugin {
     manifest: Manifest,
     lifecycle: Mutex<Lifecycle>,
     idle: Condvar,
+    tasks: SpawnedTasks,
     _host: RArc<HostServiceBox>,
 }
 
@@ -171,10 +187,9 @@ impl LoadedPlugin {
             .map_err(|source| HostError::Library { path: path.to_owned(), source })?;
         check_abi((root.abi_version())())?;
 
-        let service: HostServiceBox = HostService_TO::from_value(
-            HostBridge { callbacks, runtime: tokio::runtime::Handle::try_current().ok() },
-            TD_Opaque,
-        );
+        let bridge = HostBridge::new(callbacks, tokio::runtime::Handle::try_current().ok());
+        let tasks = Arc::clone(&bridge.tasks);
+        let service: HostServiceBox = HostService_TO::from_value(bridge, TD_Opaque);
         let host = RArc::new(service);
         let config = encode_json("init", config)?;
         let mut instance = match (root.create())(RArc::clone(&host), config.into()) {
@@ -201,6 +216,7 @@ impl LoadedPlugin {
                 closed: false,
             }),
             idle: Condvar::new(),
+            tasks,
             _host: host,
         })
     }
@@ -258,6 +274,7 @@ impl LoadedPlugin {
         if lifecycle.plugin.is_none() {
             return true;
         }
+        self.abort_spawned();
         let deadline = Instant::now() + SHUTDOWN_DRAIN;
         while lifecycle.in_flight > 0 {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -275,7 +292,18 @@ impl LoadedPlugin {
             drop(lifecycle);
             plugin.shutdown();
         }
+        self.abort_spawned();
         true
+    }
+
+    fn abort_spawned(&self) {
+        let handles = {
+            let mut tasks = self.tasks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *tasks)
+        };
+        for handle in handles {
+            handle.abort();
+        }
     }
 
     fn lifecycle(&self) -> MutexGuard<'_, Lifecycle> {

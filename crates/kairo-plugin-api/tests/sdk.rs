@@ -73,6 +73,33 @@ impl Plugin for FailingFixture {
     }
 }
 
+struct PanicOnDrop;
+
+impl Drop for PanicOnDrop {
+    fn drop(&mut self) {
+        panic!("plugin future dropped with panic");
+    }
+}
+
+#[derive(Default)]
+struct DropBombFixture;
+
+impl Plugin for DropBombFixture {
+    fn init(&mut self, _host: &Host, _config: Value) -> Result<Manifest, PluginError> {
+        Ok(Manifest::new("drop-bomb", "1.0.0"))
+    }
+
+    async fn load(&self, _host: &Host, _request: LoadRequest) -> Result<LoadResult, PluginError> {
+        let _bomb = PanicOnDrop;
+        std::future::pending::<Result<LoadResult, PluginError>>().await
+    }
+
+    async fn open(&self, _host: &Host, _request: OpenRequest) -> Result<Open, PluginError> {
+        let _bomb = PanicOnDrop;
+        std::future::pending::<Result<Open, PluginError>>().await
+    }
+}
+
 struct Service;
 
 impl HostService for Service {
@@ -313,4 +340,22 @@ async fn empty_load_result_round_trips_as_json() {
 
     assert_eq!(loaded["loadType"], "empty");
     assert!(loaded["data"].is_null());
+}
+
+#[tokio::test]
+async fn dropping_panicking_plugin_future_does_not_unwind() {
+    let root = crate::sdk::root::<DropBombFixture>();
+    let RResult::ROk(instance) = (root.create())(service(), RString::from("{}")) else {
+        panic!("drop bomb fixture failed init");
+    };
+    let request = serde_json::to_string(&LoadRequest {
+        source: "demo".into(),
+        identifier: "demo:hang".into(),
+    })
+    .unwrap();
+    let future = instance.plugin.load(RString::from(request));
+    tokio::select! {
+        _ = future => panic!("pending future should not complete"),
+        _ = tokio::task::yield_now() => {}
+    }
 }

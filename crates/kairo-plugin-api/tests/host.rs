@@ -141,7 +141,7 @@ fn loaded_plugin_can_cross_worker_threads() {
 
 #[tokio::test]
 async fn host_bridge_serializes_http_callbacks() {
-    let bridge = HostBridge { callbacks: Arc::new(HttpCallbacks), runtime: None };
+    let bridge = HostBridge::new(Arc::new(HttpCallbacks), None);
     let request = serde_json::to_string(&HttpRequest {
         method: crate::HttpMethod::Post,
         url: "https://example.test".into(),
@@ -511,4 +511,95 @@ fn mutation_test_plugin_boundary_parse_points_never_panic_or_hang() {
         "Plugin JSON: total={total}, first_step_rejected={first_step_rejected}, deep_path_reached={deep_path_reached} ({deep_pct:.2}%)"
     );
     assert!(deep_pct > 20.0, "Expected > 20% deep path reach, got {deep_pct:.2}%");
+}
+
+struct PanickingLogCallbacks;
+
+impl HostCallbacks for PanickingLogCallbacks {
+    fn log(&self, _level: LogLevel, _message: &str) {
+        panic!("callbacks log panicked");
+    }
+
+    fn http<'a>(
+        &'a self,
+        _request: HttpRequest,
+    ) -> HostFuture<'a, Result<HttpResponse, PluginError>> {
+        Box::pin(async { Err(PluginError::fault("unused")) })
+    }
+}
+
+#[test]
+fn host_bridge_spawn_without_runtime_catches_log_panic() {
+    let bridge = HostBridge::new(Arc::new(PanickingLogCallbacks), None);
+    bridge.spawn(asyncffi_pending_once());
+}
+
+fn asyncffi_pending_once() -> async_ffi::FfiFuture<()> {
+    async_ffi::FutureExt::into_ffi(async {})
+}
+
+struct SpawnTestPlugin;
+
+impl crate::abi::PluginInterface for SpawnTestPlugin {
+    fn load(
+        &self,
+        _request: RString,
+    ) -> async_ffi::FfiFuture<RResult<RString, crate::abi::PluginFailure>> {
+        async_ffi::FutureExt::into_ffi(async { RResult::RErr(PluginFailure::fault("unused")) })
+    }
+
+    fn open(
+        &self,
+        _request: RString,
+    ) -> async_ffi::FfiFuture<RResult<RString, crate::abi::PluginFailure>> {
+        async_ffi::FutureExt::into_ffi(async { RResult::RErr(PluginFailure::fault("unused")) })
+    }
+
+    fn shutdown(&mut self) {}
+}
+
+struct DroppedFlag(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for DroppedFlag {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+#[tokio::test]
+async fn loaded_plugin_shutdown_aborts_spawned_tasks() {
+    let bridge = HostBridge::new(callbacks(), Some(tokio::runtime::Handle::current()));
+    let tasks = Arc::clone(&bridge.tasks);
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&dropped);
+    bridge.spawn(async_ffi::FutureExt::into_ffi(async move {
+        let _guard = DroppedFlag(flag);
+        std::future::pending::<()>().await;
+    }));
+    tokio::task::yield_now().await;
+    assert!(!dropped.load(std::sync::atomic::Ordering::Acquire));
+
+    let service: HostServiceBox =
+        HostService_TO::from_value(bridge, abi_stable::sabi_trait::prelude::TD_Opaque);
+    let loaded = LoadedPlugin {
+        manifest: Manifest::new("spawn-test", "0.1.0"),
+        lifecycle: Mutex::new(Lifecycle {
+            plugin: Some(crate::abi::PluginInterface_TO::from_value(
+                SpawnTestPlugin,
+                abi_stable::sabi_trait::prelude::TD_Opaque,
+            )),
+            in_flight: 0,
+            closed: false,
+        }),
+        idle: Condvar::new(),
+        tasks,
+        _host: abi_stable::std_types::RArc::new(service),
+    };
+
+    assert!(loaded.shutdown());
+    tokio::task::yield_now().await;
+    assert!(
+        dropped.load(std::sync::atomic::Ordering::Acquire),
+        "spawned task was not aborted on shutdown"
+    );
 }
