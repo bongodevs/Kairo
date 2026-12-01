@@ -280,7 +280,9 @@ impl WorkerState {
                 next.position = Millis::new(next.position.get().saturating_add(FRAME_MS));
             }
 
-            let fade = self.fade.as_mut().expect("fade still active");
+            let Some(fade) = self.fade.as_mut() else {
+                return Ok(());
+            };
             fade.done_frames += FRAME_SAMPLES as u64;
             fade.position = Millis::new(position.get().saturating_add(FRAME_MS));
             if fade.done_frames >= fade.total_frames {

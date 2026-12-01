@@ -14,7 +14,8 @@ const FRAME_SAMPLES: u64 = 960;
 /// A valid 20 ms stereo Opus frame that carries no audio.
 const SILENCE_PACKET: [u8; 3] = [0xfc, 0xff, 0xfe];
 /// One page per second keeps the stream small without a page per frame.
-const PACKETS_PER_PAGE: u64 = 50;
+const PACKETS_PER_PAGE: usize = 50;
+const PACKETS_PER_PAGE_U64: u64 = 50;
 
 /// Open a generated Ogg Opus stream of silence for this track.
 pub(super) fn opened_source(
@@ -23,7 +24,7 @@ pub(super) fn opened_source(
     metadata: &SourceMetadata,
 ) -> OpenedSource {
     let bytes = silence_stream();
-    let length = u64::try_from(bytes.len()).expect("placeholder stream length");
+    let length = u64::try_from(bytes.len()).ok();
     OpenedSource::seekable(
         source_name,
         reference.clone(),
@@ -31,7 +32,7 @@ pub(super) fn opened_source(
             mime_type: Some(String::from("audio/ogg")),
             file_extension: Some(String::from("ogg")),
         },
-        Some(length),
+        length,
         Cursor::new(bytes),
     )
     .with_metadata(metadata.clone())
@@ -73,7 +74,7 @@ fn silence_stream() -> Arc<[u8]> {
 }
 
 fn build_stream() -> Vec<u8> {
-    let page_count = PLACEHOLDER_MILLIS / FRAME_MILLIS / PACKETS_PER_PAGE;
+    let page_count = PLACEHOLDER_MILLIS / FRAME_MILLIS / PACKETS_PER_PAGE_U64;
     let mut stream = Vec::with_capacity(8 * 1024);
     let serial = 0x4b41_4952;
     let mut head = Vec::from(&b"OpusHead"[..]);
@@ -91,15 +92,12 @@ fn build_stream() -> Vec<u8> {
 
     let mut granule = 0u64;
     for index in 0..page_count {
-        let packets = vec![
-            SILENCE_PACKET.as_slice();
-            usize::try_from(PACKETS_PER_PAGE).expect("packets per page")
-        ];
-        granule += FRAME_SAMPLES * PACKETS_PER_PAGE;
+        let packets = [SILENCE_PACKET.as_slice(); PACKETS_PER_PAGE];
+        granule += FRAME_SAMPLES * PACKETS_PER_PAGE_U64;
         let last = index + 1 == page_count;
         stream.extend_from_slice(&page(
             serial,
-            u32::try_from(index + 2).expect("page sequence"),
+            u32::try_from(index + 2).unwrap_or(u32::MAX),
             if last { 0x04 } else { 0 },
             granule,
             &packets,
@@ -117,7 +115,7 @@ fn page(serial: u32, sequence: u32, flags: u8, granule: u64, packets: &[&[u8]]) 
             lacing.push(255);
             left -= 255;
         }
-        lacing.push(u8::try_from(left).expect("lacing remainder"));
+        lacing.push(u8::try_from(left).unwrap_or(u8::MAX));
         payload.extend_from_slice(packet);
     }
 
@@ -128,7 +126,7 @@ fn page(serial: u32, sequence: u32, flags: u8, granule: u64, packets: &[&[u8]]) 
     page.extend_from_slice(&serial.to_le_bytes());
     page.extend_from_slice(&sequence.to_le_bytes());
     page.extend_from_slice(&0u32.to_le_bytes());
-    page.push(u8::try_from(lacing.len()).expect("segment count"));
+    page.push(u8::try_from(lacing.len()).unwrap_or(u8::MAX));
     page.extend_from_slice(&lacing);
     page.extend_from_slice(&payload);
     let checksum = crc(&page);
