@@ -122,11 +122,9 @@ fn every_load_result_has_the_documented_tag_and_data() {
     let result = LoadResult::Track(track());
     let track_value = serde_json::to_value(result).unwrap();
     let search_value = serde_json::to_value(LoadResult::Search(vec![track()])).unwrap();
-    let playlist_value = serde_json::to_value(LoadResult::Playlist(Playlist {
-        name: "Mix".into(),
-        selected_track: 0,
-        tracks: vec![track()],
-    }))
+    let playlist_value = serde_json::to_value(LoadResult::Playlist(
+        Playlist::new("Mix", vec![track()]).selected_track(0),
+    ))
     .unwrap();
     let empty_value = serde_json::to_value(LoadResult::Empty(())).unwrap();
 
@@ -281,8 +279,32 @@ fn http_messages_use_uppercase_methods_and_default_headers() {
 fn plugin_info_remains_an_arbitrary_json_object() {
     let mut plugin_info = Map::new();
     plugin_info.insert("album".into(), json!({ "id": 7 }));
-    let mut track = track();
-    track.plugin_info = plugin_info.clone();
+    let mut item = track();
+    item.plugin_info = plugin_info.clone();
 
-    assert_eq!(serde_json::to_value(track).unwrap()["pluginInfo"], Value::Object(plugin_info));
+    assert_eq!(
+        serde_json::to_value(&item).unwrap()["pluginInfo"],
+        Value::Object(plugin_info.clone())
+    );
+
+    let playlist = Playlist::new("Mix", vec![item]).plugin_info(plugin_info.clone());
+    let encoded = serde_json::to_value(&playlist).unwrap();
+    assert_eq!(encoded["pluginInfo"], Value::Object(plugin_info));
+    let decoded: Playlist = serde_json::from_value(encoded).unwrap();
+    assert_eq!(decoded, playlist);
+}
+
+#[test]
+fn old_playlist_json_without_plugin_info_deserializes() {
+    let playlist: Playlist = serde_json::from_value(json!({
+        "name": "Legacy Mix",
+        "selectedTrack": -1,
+        "tracks": []
+    }))
+    .unwrap();
+
+    assert_eq!(playlist.name, "Legacy Mix");
+    assert_eq!(playlist.selected_track, -1);
+    assert!(playlist.tracks.is_empty());
+    assert!(playlist.plugin_info.is_empty());
 }

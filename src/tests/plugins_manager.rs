@@ -414,6 +414,7 @@ async fn reload_cycles_do_not_hang_or_lose_state() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "run after building the sources plugin"]
 async fn quarantined_reload_fails_with_quarantined_error_and_keeps_running_plugin() {
     if !crate::test_support::sources_plugin().exists() {
         return;

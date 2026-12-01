@@ -436,7 +436,8 @@ fn convert_load(
                 return Err(SourceError::fault(source, "plugin playlist name is empty"));
             }
             let tracks = convert_tracks(source, playlist.tracks)?;
-            let mut result = Playlist::new(playlist.name, tracks);
+            let mut result =
+                Playlist::new(playlist.name, tracks).with_plugin_info(playlist.plugin_info);
             if playlist.selected_track < -1 {
                 return Err(SourceError::fault(source, "plugin selectedTrack is below -1"));
             }
