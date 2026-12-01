@@ -25,7 +25,7 @@ pub(super) async fn load_staged(
     .await
     .map_err(|error| format!("plugin loader stopped: {error}"))??;
     if let Err(error) = validate_manifest(&expected_name, plugin.manifest()) {
-        plugin.shutdown();
+        let _ = tokio::task::spawn_blocking(move || plugin.shutdown()).await;
         return Err(error);
     }
     Ok(Arc::new(plugin))
