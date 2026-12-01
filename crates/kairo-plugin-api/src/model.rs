@@ -114,10 +114,32 @@ impl From<TrackInfo> for Track {
 /// Playlist data returned by a load call.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Playlist {
     pub name: String,
     pub selected_track: i32,
     pub tracks: Vec<Track>,
+    #[serde(default)]
+    pub plugin_info: Map<String, Value>,
+}
+
+impl Playlist {
+    #[must_use]
+    pub fn new(name: impl Into<String>, tracks: Vec<Track>) -> Self {
+        Self { name: name.into(), selected_track: -1, tracks, plugin_info: Map::new() }
+    }
+
+    #[must_use]
+    pub const fn selected_track(mut self, selected_track: i32) -> Self {
+        self.selected_track = selected_track;
+        self
+    }
+
+    #[must_use]
+    pub fn plugin_info(mut self, plugin_info: Map<String, Value>) -> Self {
+        self.plugin_info = plugin_info;
+        self
+    }
 }
 
 /// Result of `source.load`.

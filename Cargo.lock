@@ -1676,7 +1676,7 @@ dependencies = [
 
 [[package]]
 name = "kairo-plugin-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi_stable",
  "async-ffi",

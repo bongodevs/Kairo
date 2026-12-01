@@ -115,8 +115,7 @@ fn search_and_playlist_keep_their_native_outcome_shapes() {
     };
     assert_eq!(search.kind(), PlaylistKind::Search);
 
-    let playlist =
-        WirePlaylist { name: "Mix".into(), selected_track: 0, tracks: vec![track("demo")] };
+    let playlist = WirePlaylist::new("Mix", vec![track("demo")]).selected_track(0);
     let SourceResult::Playlist(playlist) =
         convert_load("demo", "demo:mix", LoadResult::Playlist(playlist)).unwrap()
     else {
@@ -132,9 +131,72 @@ fn invalid_plugin_track_and_selection_are_source_faults() {
         .expect_err("wrong source");
     assert_eq!(wrong_source.severity(), ExceptionSeverity::Fault);
 
-    let playlist =
-        WirePlaylist { name: "Mix".into(), selected_track: 2, tracks: vec![track("demo")] };
+    let playlist = WirePlaylist::new("Mix", vec![track("demo")]).selected_track(2);
     let bad_selection = convert_load("demo", "demo:mix", LoadResult::Playlist(playlist))
         .expect_err("bad selection");
     assert_eq!(bad_selection.severity(), ExceptionSeverity::Fault);
+}
+
+#[test]
+fn old_and_new_playlist_json_load_in_host_and_forward_plugin_info() {
+    let old_result: LoadResult = serde_json::from_value(json!({
+        "loadType": "playlist",
+        "data": {
+            "name": "Legacy Mix",
+            "selectedTrack": -1,
+            "tracks": [{
+                "info": {
+                    "identifier": "id-1",
+                    "title": "Title",
+                    "author": "Artist",
+                    "length": 42_000,
+                    "isStream": false,
+                    "isSeekable": true,
+                    "uri": "https://example.test/1",
+                    "artworkUrl": null,
+                    "isrc": null,
+                    "sourceName": "demo"
+                }
+            }]
+        }
+    }))
+    .unwrap();
+    let SourceResult::Playlist(old_playlist) =
+        convert_load("demo", "demo:old", old_result).expect("old playlist")
+    else {
+        panic!("expected old playlist");
+    };
+    assert_eq!(old_playlist.name(), "Legacy Mix");
+    assert!(old_playlist.plugin_info().is_empty());
+
+    let new_result: LoadResult = serde_json::from_value(json!({
+        "loadType": "playlist",
+        "data": {
+            "name": "Plugin Mix",
+            "selectedTrack": 0,
+            "pluginInfo": { "origin": "new-plugin", "page": 2 },
+            "tracks": [{
+                "info": {
+                    "identifier": "id-2",
+                    "title": "Title",
+                    "author": "Artist",
+                    "length": 42_000,
+                    "isStream": false,
+                    "isSeekable": true,
+                    "uri": "https://example.test/2",
+                    "artworkUrl": null,
+                    "isrc": null,
+                    "sourceName": "demo"
+                }
+            }]
+        }
+    }))
+    .unwrap();
+    let SourceResult::Playlist(new_playlist) =
+        convert_load("demo", "demo:new", new_result).expect("new playlist")
+    else {
+        panic!("expected new playlist");
+    };
+    assert_eq!(new_playlist.plugin_info().get("origin"), Some(&json!("new-plugin")));
+    assert_eq!(new_playlist.plugin_info().get("page"), Some(&json!(2)));
 }

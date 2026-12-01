@@ -1,6 +1,6 @@
 [package]
 name = "kairo-plugin-api"
-version.workspace = true
+version = "0.2.0"
 edition.workspace = true
 autotests = false
 
