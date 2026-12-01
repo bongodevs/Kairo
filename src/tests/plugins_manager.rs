@@ -412,3 +412,57 @@ async fn reload_cycles_do_not_hang_or_lose_state() {
         tokio::fs::remove_dir_all(root).await.expect("cleanup");
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quarantined_reload_fails_with_quarantined_error_and_keeps_running_plugin() {
+    if !crate::test_support::sources_plugin().exists() {
+        return;
+    }
+    let root = root("plugin-reload-quarantine");
+    tokio::fs::create_dir_all(&root).await.expect("plugin root");
+    let config = config("sources");
+    install_fixture(&config, &root).await;
+    let manager = PluginManager::load(std::slice::from_ref(&config), &root).await.expect("manager");
+    assert_eq!(manager.counts(), (1, 0));
+
+    let staged = stage::stage(&config, &root).await.expect("stage");
+    guard::arm(&root, "sources", &staged.hash).await.expect("arm guard");
+
+    let error = manager.reload("sources").await.expect_err("quarantined staged build must fail");
+    assert!(
+        matches!(error, ReloadError::Quarantined { ref name, .. } if name == "sources"),
+        "{error:?}"
+    );
+    assert_eq!(manager.counts(), (1, 0), "loaded plugin must stay running");
+    assert_eq!(manager.listing()[0].state, "loaded");
+
+    manager.shutdown().await;
+    tokio::fs::remove_dir_all(root).await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn shutdown_awaits_retiring_plugin_tasks() {
+    let manager = PluginManager::empty();
+    let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&finished);
+    let handle = tokio::task::spawn_blocking(move || {
+        std::thread::sleep(Duration::from_millis(30));
+        flag.store(true, Ordering::Release);
+    });
+    manager.retiring.lock().unwrap().push(handle);
+
+    manager.shutdown().await;
+    assert!(finished.load(Ordering::Acquire), "shutdown returned before retiring task finished");
+}
+
+#[tokio::test]
+async fn check_reload_quarantine_blocks_quarantined_hash() {
+    let root = root("plugin-reload-guard-helper");
+    guard::arm(&root, "demo", "hash-1").await.expect("arm");
+    let err = check_reload_quarantine(&root, "demo", "hash-1")
+        .await
+        .expect_err("quarantined hash must be rejected");
+    assert!(matches!(err, ReloadError::Quarantined { ref name, .. } if name == "demo"));
+    check_reload_quarantine(&root, "demo", "hash-2").await.expect("different hash is allowed");
+    tokio::fs::remove_dir_all(root).await.expect("cleanup");
+}

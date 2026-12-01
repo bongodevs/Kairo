@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
 use kairo_plugin_api::{LoadedPlugin, Manifest};
@@ -29,6 +29,7 @@ pub(crate) struct PluginManager {
     entries: Vec<Entry>,
     root: PathBuf,
     client: Option<reqwest::Client>,
+    retiring: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 struct Entry {
@@ -111,7 +112,12 @@ impl PluginManager {
                 reload: tokio::sync::Mutex::new(()),
             });
         }
-        Ok(Self { entries, root: root.to_owned(), client: Some(client) })
+        Ok(Self {
+            entries,
+            root: root.to_owned(),
+            client: Some(client),
+            retiring: Mutex::new(Vec::new()),
+        })
     }
 
     pub(crate) fn source_names(&self) -> Vec<String> {
@@ -233,6 +239,7 @@ impl PluginManager {
                 return Err(ReloadError::Failed { name: name.to_owned(), reason });
             }
         };
+        check_reload_quarantine(&self.root, name, &staged.hash).await?;
         if let Err(error) = guard::arm(&self.root, name, &staged.hash).await {
             let reason = error.to_string();
             record_failure(entry, reason.clone());
@@ -248,7 +255,7 @@ impl PluginManager {
         };
         let previous = slot.plugin();
         if let Err(reason) = validate_reload(name, previous.manifest(), plugin.manifest()) {
-            plugin.shutdown();
+            let _ = tokio::task::spawn_blocking(move || plugin.shutdown()).await;
             guard::disarm(&self.root, name).await;
             record_failure(entry, reason.clone());
             return Err(ReloadError::Failed { name: name.to_owned(), reason });
@@ -266,7 +273,7 @@ impl PluginManager {
             version = %plugin.manifest().version,
             "plugin reloaded"
         );
-        retire(previous, name).await;
+        self.retire(previous, name).await;
 
         Ok(entry_listing(entry))
     }
@@ -287,27 +294,59 @@ impl PluginManager {
                 guard::disarm(&self.root, &entry.name).await;
             }
         }
-        if plugins.is_empty() {
-            return;
-        }
-        match tokio::task::spawn_blocking(move || {
-            let mut clean = true;
-            for plugin in plugins {
-                clean &= plugin.shutdown();
+        if !plugins.is_empty() {
+            match tokio::task::spawn_blocking(move || {
+                let mut clean = true;
+                for plugin in plugins {
+                    clean &= plugin.shutdown();
+                }
+                clean
+            })
+            .await
+            {
+                Ok(true) => {}
+                Ok(false) => {
+                    tracing::warn!(
+                        "a plugin call did not return before the shutdown drain window; \
+                         abandoning its instance instead of calling into it"
+                    );
+                }
+                Err(error) => tracing::error!(%error, "plugin shutdown worker stopped"),
             }
-            clean
-        })
-        .await
-        {
-            Ok(true) => {}
-            Ok(false) => {
+        }
+        let retiring = {
+            let mut handles = self.retiring.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::take(&mut *handles)
+        };
+        for handle in retiring {
+            let _ = handle.await;
+        }
+    }
+
+    /// Wait for calls that already hold `previous`, then drop the last reference on a blocking
+    /// thread.
+    ///
+    /// Dropping the instance while a call is still inside it is a use-after-free. A call that
+    /// outlives the drain window keeps the old copy alive in the background and is awaited on
+    /// [`PluginManager::shutdown`].
+    async fn retire(&self, previous: Arc<LoadedPlugin>, name: &str) {
+        let deadline = tokio::time::Instant::now() + DRAIN_TIMEOUT;
+        while Arc::strong_count(&previous) > 1 {
+            if tokio::time::Instant::now() >= deadline {
                 tracing::warn!(
-                    "a plugin call did not return before the shutdown drain window; \
-                     abandoning its instance instead of calling into it"
+                    plugin = name,
+                    calls = Arc::strong_count(&previous) - 1,
+                    "reload drain timed out; retiring the old copy in the background"
                 );
+                let handle = tokio::task::spawn_blocking(move || drop(previous));
+                let mut handles = self.retiring.lock().unwrap_or_else(PoisonError::into_inner);
+                handles.retain(|task| !task.is_finished());
+                handles.push(handle);
+                return;
             }
-            Err(error) => tracing::error!(%error, "plugin shutdown worker stopped"),
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
+        let _ = tokio::task::spawn_blocking(move || drop(previous)).await;
     }
 
     #[cfg(test)]
@@ -360,25 +399,16 @@ fn record_failure(entry: &Entry, reason: String) {
     }
 }
 
-/// Wait for calls that already hold `previous`, then drop the last reference on a blocking thread.
-///
-/// Dropping the instance while a call is still inside it is a use-after-free. A call that outlives
-/// the drain window keeps the old copy alive in the background; the library stays mapped either way.
-async fn retire(previous: Arc<LoadedPlugin>, name: &str) {
-    let deadline = tokio::time::Instant::now() + DRAIN_TIMEOUT;
-    while Arc::strong_count(&previous) > 1 {
-        if tokio::time::Instant::now() >= deadline {
-            tracing::warn!(
-                plugin = name,
-                calls = Arc::strong_count(&previous) - 1,
-                "reload drain timed out; retiring the old copy in the background"
-            );
-            tokio::task::spawn_blocking(move || drop(previous));
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
+async fn check_reload_quarantine(root: &Path, name: &str, hash: &str) -> Result<(), ReloadError> {
+    if let Startup::Quarantined { since } = guard::check(root, name, hash).await {
+        tracing::warn!(
+            plugin = name,
+            since,
+            "staged plugin build is quarantined after a previous crash; keeping current plugin running"
+        );
+        return Err(ReloadError::Quarantined { name: name.to_owned(), since });
     }
-    let _ = tokio::task::spawn_blocking(move || drop(previous)).await;
+    Ok(())
 }
 
 async fn discover(
