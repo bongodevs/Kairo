@@ -87,7 +87,7 @@ impl Host {
     /// This is the only way plugin code gets access to the host executor. The plugin never creates
     /// a runtime, so a `.so`/`.dll` cannot leave its own thread pool behind.
     pub fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) {
-        self.service.spawn(future.into_ffi());
+        self.service.spawn(safe_ffi(future));
     }
 
     pub fn get(&self, url: impl Into<String>) -> HttpCall<'_> {
@@ -169,7 +169,7 @@ impl<P: Plugin> PluginInterface for PluginAdapter<P> {
     fn load(&self, request: RString) -> FfiFuture<RResult<RString, PluginFailure>> {
         let plugin = Arc::clone(&self.plugin);
         let host = self.host.clone();
-        async move {
+        safe_ffi(async move {
             let outcome = AssertUnwindSafe(async move {
                 let request: LoadRequest = decode("source.load", request)?;
                 plugin.load(&host, request).await
@@ -177,14 +177,13 @@ impl<P: Plugin> PluginInterface for PluginAdapter<P> {
             .catch_unwind()
             .await;
             finish("source.load", outcome)
-        }
-        .into_ffi()
+        })
     }
 
     fn open(&self, request: RString) -> FfiFuture<RResult<RString, PluginFailure>> {
         let plugin = Arc::clone(&self.plugin);
         let host = self.host.clone();
-        async move {
+        safe_ffi(async move {
             let outcome = AssertUnwindSafe(async move {
                 let request: OpenRequest = decode("track.open", request)?;
                 plugin.open(&host, request).await
@@ -192,8 +191,7 @@ impl<P: Plugin> PluginInterface for PluginAdapter<P> {
             .catch_unwind()
             .await;
             finish("track.open", outcome)
-        }
-        .into_ffi()
+        })
     }
 
     fn shutdown(&mut self) {
@@ -201,6 +199,34 @@ impl<P: Plugin> PluginInterface for PluginAdapter<P> {
             let _ = catch_unwind(AssertUnwindSafe(|| plugin.shutdown()));
         }
     }
+}
+
+struct CatchUnwindDrop<F>(Option<std::pin::Pin<Box<F>>>);
+
+impl<F: Future> Future for CatchUnwindDrop<F> {
+    type Output = F::Output;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        match self.0.as_mut() {
+            Some(future) => future.as_mut().poll(cx),
+            None => std::task::Poll::Pending,
+        }
+    }
+}
+
+impl<F> Drop for CatchUnwindDrop<F> {
+    fn drop(&mut self) {
+        if let Some(future) = self.0.take() {
+            let _ = catch_unwind(AssertUnwindSafe(move || drop(future)));
+        }
+    }
+}
+
+fn safe_ffi<F: Future + Send + 'static>(future: F) -> FfiFuture<F::Output> {
+    CatchUnwindDrop(Some(Box::pin(future))).into_ffi()
 }
 
 fn decode<I: DeserializeOwned>(
