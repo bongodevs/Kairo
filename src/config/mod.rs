@@ -37,14 +37,15 @@ const KNOWN_SECTIONS: &[&str] = &[
     "metrics",
 ];
 
-// Warn, before logging is up, about unrecognised top-level sections. Serde drops unknown keys
-// rather than failing, so this is the only hint a typo'd section was ignored.
-fn warn_unknown_sections<'a>(keys: impl Iterator<Item = &'a str>) {
-    for key in keys {
-        if !KNOWN_SECTIONS.contains(&key) {
-            eprintln!("warning: unknown config section '{key}' ignored");
-        }
-    }
+/// Warn about unrecognised top-level sections. Serde drops unknown keys rather than failing, so
+/// this is the only hint a typo'd section was ignored. Collected while parsing and logged once
+/// logging is up: writing to stderr here would bypass the configured sinks.
+fn unknown_sections(table: &toml::Table) -> Vec<String> {
+    table
+        .keys()
+        .filter(|key| !KNOWN_SECTIONS.contains(&key.as_str()))
+        .cloned()
+        .collect()
 }
 
 /// The whole config file. Every block is optional and falls back to its own defaults.
@@ -65,6 +66,9 @@ pub struct Config {
     pub lyrics: LyricsServerConfig,
     /// Prometheus metrics, `metrics.*`.
     pub metrics: MetricsConfig,
+    /// Top-level keys in the file that this build does not recognise, logged at startup.
+    #[serde(skip)]
+    pub unknown_sections: Vec<String>,
 }
 
 impl Config {
@@ -86,10 +90,12 @@ impl Config {
     }
 
     fn from_toml(content: &str) -> Result<Self, toml::de::Error> {
-        if let Ok(table) = toml::from_str::<toml::Table>(content) {
-            warn_unknown_sections(table.keys().map(String::as_str));
-        }
-        toml::from_str(content)
+        let unknown = toml::from_str::<toml::Table>(content)
+            .map(|table| unknown_sections(&table))
+            .unwrap_or_default();
+        let mut config: Self = toml::from_str(content)?;
+        config.unknown_sections = unknown;
+        Ok(config)
     }
 
     // `PORT` is the container convention: it lets several instances share one config file and
@@ -135,6 +141,14 @@ mod tests {
         let cfg = Config::from_toml("").expect("an empty config is all defaults");
         assert_eq!(cfg.server.port, 2333);
         assert_eq!(cfg.lavalink.server.player_update_interval, 5);
+    }
+
+    #[test]
+    fn unknown_top_level_sections_are_collected() {
+        let cfg = Config::from_toml("[server]\nport = 2334\n\n[sever]\nport = 1\n").unwrap();
+        assert_eq!(cfg.unknown_sections, ["sever"]);
+        let clean = Config::from_toml("[server]\nport = 2334\n").unwrap();
+        assert!(clean.unknown_sections.is_empty());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "kairo"
-version = "4.8.7"
+version = "4.8.8"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
@@ -21,20 +21,24 @@ tracing-appender = "0.2"
 http-body-util = "0.1"
 
 [dependencies.lyrics]
+version = "0.2.11"
 git = "https://github.com/bongodevs/lyrics"
 tag = "v0.2.11"
 
 [dependencies.player]
+version = "0.1.15"
 git = "https://github.com/bongodevs/player"
-rev = "37fb92dcbe189a04f131eff133574a40d9eeae39"
+tag = "v0.1.15"
 
 [dependencies.sources]
+version = "0.1.34"
 git = "https://github.com/bongodevs/sources"
-rev = "c479a4e62904ba20f888fb92680ba7de4962d6e6"
+tag = "v0.1.34"
 
 [dependencies.voice]
+version = "0.1.12"
 git = "https://github.com/bongodevs/voice"
-rev = "5210ca70c28388bec04900c39e5a21e4b83b39ea"
+tag = "v0.1.12"
 
 [dependencies.reqwest]
 version = "0.12"

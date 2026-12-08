@@ -291,6 +291,13 @@ playbackClients = ["ANDROID_VR", "VISIONOS", "WEB", "WEB_SAFARI", "WEB_EMBEDDED"
 [sources.youtube.oauth] # device-code flow for TVHTML5, ignored once sources.keysApi is enabled
 enabled = false
 # refreshTokens = ["refresh token #1", "refresh token #2"] # burner-account tokens, rotated round-robin per request
+# ANDROID_VR has its own OAuth application, so it needs its own tokens (TV tokens are
+# refused by it). Leave empty to play Android VR anonymously; it still attaches a
+# VR token here when one is set.
+# vrRefreshTokens = ["android vr refresh token #1"]
+# Run the Android VR device-code flow when no VR token is set. Off by default so startup
+# does not block on a second prompt; it prints a burner-account activation link.
+# vrEnabled = true
 
 # Cookies come from keys-api's youtube provider and nowhere else. They apply to
 # playback resolution only, so search and playlists stay anonymous. Without them

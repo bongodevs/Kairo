@@ -1410,7 +1410,7 @@ dependencies = [
 
 [[package]]
 name = "kairo"
-version = "4.8.7"
+version = "4.8.8"
 dependencies = [
  "axum",
  "bytes",
@@ -2116,8 +2116,8 @@ dependencies = [
 
 [[package]]
 name = "player"
-version = "0.1.14"
-source = "git+https://github.com/bongodevs/player?rev=37fb92dcbe189a04f131eff133574a40d9eeae39#37fb92dcbe189a04f131eff133574a40d9eeae39"
+version = "0.1.15"
+source = "git+https://github.com/bongodevs/player?tag=v0.1.15#a7dc69b1d550f97414fcd4a6eb1de75ae3f011a2"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -2852,8 +2852,8 @@ dependencies = [
 
 [[package]]
 name = "sources"
-version = "0.1.33"
-source = "git+https://github.com/bongodevs/sources?rev=c479a4e62904ba20f888fb92680ba7de4962d6e6#c479a4e62904ba20f888fb92680ba7de4962d6e6"
+version = "0.1.34"
+source = "git+https://github.com/bongodevs/sources?tag=v0.1.34#c82fb99097c034f0621d8e779801060d1963963e"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -3639,8 +3639,8 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "voice"
-version = "0.1.11"
-source = "git+https://github.com/bongodevs/voice?rev=5210ca70c28388bec04900c39e5a21e4b83b39ea#5210ca70c28388bec04900c39e5a21e4b83b39ea"
+version = "0.1.12"
+source = "git+https://github.com/bongodevs/voice?tag=v0.1.12#fd6c703f0504cb42de05a5d1ceb062b06dd9bcc9"
 dependencies = [
  "aes-gcm",
  "bytes",

@@ -41,6 +41,10 @@ async fn run() -> ExitCode {
     // The guard flushes what the file sink buffered when dropped, so it is held for all of `main`.
     let _logging = kairo::utils::init(&CONFIG.logging);
 
+    for section in &CONFIG.unknown_sections {
+        tracing::warn!(section = %section, "Unknown config section ignored (check for a typo)");
+    }
+
     log_fd_limit();
 
     // Fire and forget: it logs an upgrade notice if one exists and stays out of the way otherwise.
