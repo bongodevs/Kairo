@@ -10,6 +10,7 @@ use axum::Json;
 use player::search::SearchType;
 use player::{AudioPlayerManager, AudioTrack};
 
+use crate::node::metrics::COUNTERS;
 use crate::node::AppState;
 use crate::protocol::load_result::{Exception, LoadResult, Playlist, PlaylistInfo};
 use crate::protocol::search::SearchResult;
@@ -32,20 +33,27 @@ pub async fn load_tracks(
     tracing::info!(%identifier, "Got request to load identifier");
 
     let manager = state.manager();
-    let result = match manager.load_item(identifier.clone()).await {
+    let (source, result) = match manager.load_item(identifier.clone()).await {
         player::LoadResult::Track(track) => {
+            let source = track.source_name().to_owned();
             tracing::info!(title = %track.info().title, "Loaded track");
-            match Track::from_engine(manager, track.as_ref()) {
+            let result = match Track::from_engine(manager, track.as_ref()) {
                 Ok(track) => LoadResult::Track(track),
                 Err(err) => LoadResult::Error(Exception::from_friendly(&err)),
-            }
+            };
+            (source, result)
         }
         player::LoadResult::Playlist(playlist) => {
+            let source = playlist
+                .tracks
+                .first()
+                .map(|track| track.source_name().to_owned())
+                .unwrap_or_default();
             tracing::info!(name = %playlist.name, "Loaded playlist");
             let is_search = playlist.is_search_result;
             let selected = playlist.selected_track.map(|i| i as i32).unwrap_or(-1);
             let name = playlist.name.clone();
-            match encode_all(manager, &playlist.tracks) {
+            let result = match encode_all(manager, &playlist.tracks) {
                 Ok(tracks) if is_search => LoadResult::Search(tracks),
                 Ok(tracks) => LoadResult::Playlist(Playlist {
                     info: PlaylistInfo {
@@ -56,9 +64,10 @@ pub async fn load_tracks(
                     tracks,
                 }),
                 Err(err) => LoadResult::Error(Exception::from_friendly(&err)),
-            }
+            };
+            (source, result)
         }
-        player::LoadResult::NoMatches => LoadResult::Empty,
+        player::LoadResult::NoMatches => (String::new(), LoadResult::Empty),
         player::LoadResult::LoadFailed(err) => {
             // Log the full friendly cause chain, not just the user-facing message.
             // `err.message` alone ("HTTP request failed.") hides whether this was a
@@ -73,9 +82,14 @@ pub async fn load_tracks(
                 cause_class = crate::rest::error_detail::classify(&err),
                 "Failed to load track"
             );
-            LoadResult::Error(Exception::from_friendly(&err))
+            (
+                String::new(),
+                LoadResult::Error(Exception::from_friendly(&err)),
+            )
         }
     };
+
+    COUNTERS.record_load(&source, result.load_type());
 
     Ok(Json(result))
 }

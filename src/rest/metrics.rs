@@ -10,17 +10,18 @@ use axum::extract::State;
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 
+use crate::node::metrics::{Counters, COUNTERS};
 use crate::node::AppState;
 use crate::protocol::stats::Stats;
 
 const CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
-/// `GET {metrics.prometheus.endpoint}`, render the `lavalink_*` gauges.
+/// `GET {metrics.prometheus.endpoint}`, render the `lavalink_*` gauges and counters.
 pub async fn metrics(State(state): State<AppState>) -> Response {
-    let body = render(&state.build_stats(None));
+    let body = render(&state.build_stats(None), &COUNTERS);
     ([(header::CONTENT_TYPE, CONTENT_TYPE)], body).into_response()
 }
-fn render(stats: &Stats) -> String {
+fn render(stats: &Stats, counters: &Counters) -> String {
     let mut out = String::new();
     let memory_help = "Memory statistics in bytes.";
     let cpu_help = "CPU statistics.";
@@ -86,7 +87,44 @@ fn render(stats: &Stats) -> String {
         stats.cpu.lavalink_load,
     );
     runtime_metrics(&mut out);
+    counter_families(&mut out, counters);
     out
+}
+
+// Append the two `_total` counter families, one series per recorded label pair.
+fn counter_families(out: &mut String, counters: &Counters) {
+    counter(
+        out,
+        "lavalink_tracks_played_total",
+        "Total number of tracks played by source",
+        ["source", "guild_id"],
+        counters.plays(),
+    );
+    counter(
+        out,
+        "lavalink_item_load_results_total",
+        "Total number of audio item load results by source and result type",
+        ["source", "result"],
+        counters.loads(),
+    );
+}
+
+fn counter(
+    out: &mut String,
+    name: &str,
+    help: &str,
+    labels: [&str; 2],
+    rows: Vec<((String, String), u64)>,
+) {
+    let _ = writeln!(out, "# HELP {name} {help}");
+    let _ = writeln!(out, "# TYPE {name} counter");
+    for ((first, second), count) in rows {
+        let _ = writeln!(
+            out,
+            "{name}{{{}=\"{first}\",{}=\"{second}\"}} {count}",
+            labels[0], labels[1]
+        );
+    }
 }
 
 // Tokio runtime families (`kairo_runtime_*`), stable metrics only: per-worker
@@ -139,4 +177,32 @@ fn gauge(out: &mut String, name: &str, help: &str, value: f64) {
     let _ = writeln!(out, "# HELP {name} {help}");
     let _ = writeln!(out, "# TYPE {name} gauge");
     let _ = writeln!(out, "{name} {value}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Both counter families must carry their labels plus the HELP/TYPE lines; a scrape parser
+    // rejects a labelled series whose family is not declared.
+    #[test]
+    fn counters_are_exported_with_their_labels() {
+        let recorded = Counters::default();
+        recorded.record_play("youtube", 42);
+        recorded.record_play("youtube", 42);
+        recorded.record_load("soundcloud", "playlist");
+
+        let mut out = String::new();
+        counter_families(&mut out, &recorded);
+
+        assert!(out.contains(
+            "# HELP lavalink_tracks_played_total Total number of tracks played by source"
+        ));
+        assert!(out.contains("# TYPE lavalink_tracks_played_total counter"));
+        assert!(out.contains("lavalink_tracks_played_total{source=\"youtube\",guild_id=\"42\"} 2"));
+        assert!(out.contains("# TYPE lavalink_item_load_results_total counter"));
+        assert!(out.contains(
+            "lavalink_item_load_results_total{source=\"soundcloud\",result=\"playlist\"} 1"
+        ));
+    }
 }

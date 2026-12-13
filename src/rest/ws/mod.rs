@@ -248,8 +248,10 @@ fn on_disconnect(state: &AppState, context: Arc<SocketContext>, epoch: u64) {
 fn park_session(state: &AppState, context: Arc<SocketContext>) {
     let session_id = context.session_id.clone();
     let timeout = context.resume_timeout_secs();
-    state.sockets().move_to_resumable(&session_id);
+    // Pause before publishing, so a client that resumes immediately cannot be overridden by a
+    // pause that runs after the session is already live again.
     context.pause();
+    state.sockets().move_to_resumable(&session_id);
     tracing::info!(session = %session_id, timeout, "session parked for resume");
     arm_resume_timer(state, &context);
 }
@@ -267,11 +269,14 @@ fn arm_resume_timer(state: &AppState, context: &Arc<SocketContext>) {
     let session_id = context.session_id.clone();
     let timeout = context.resume_timeout_secs();
     let state = state.clone();
+    let parked = Arc::clone(context);
     let timer = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(timeout)).await;
-        if let Some(context) = state.sockets().drop_resumable(&session_id) {
+        // Only shut down the exact context this timer was armed for; a later park or resume has
+        // either replaced it or already claimed it.
+        if state.sockets().drop_resumable(&parked) {
             tracing::info!(session = %session_id, "resume window expired; destroying session");
-            context.shutdown();
+            parked.shutdown();
         }
     });
     context.arm_resume_timeout(timer.abort_handle());

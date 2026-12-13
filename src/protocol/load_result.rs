@@ -26,7 +26,7 @@ pub enum LoadResult {
 }
 
 impl LoadResult {
-    fn load_type(&self) -> &'static str {
+    pub(crate) fn load_type(&self) -> &'static str {
         match self {
             LoadResult::Track(_) => "track",
             LoadResult::Playlist(_) => "playlist",

@@ -176,14 +176,26 @@ impl SocketServer {
         Some(context)
     }
 
-    /// Drop a resumable session whose resume window expired.
-    pub fn drop_resumable(&self, session_id: &str) -> Option<Arc<SocketContext>> {
-        let context = locked(&self.resumable).remove(session_id);
-        if context.is_some() {
+    /// Drop a resumable session whose resume window expired, but only if `expected` is still the
+    /// session parked under that id. A timer that woke just as the session resumed must not destroy
+    /// a newer park of the same id.
+    pub fn drop_resumable(&self, expected: &Arc<SocketContext>) -> bool {
+        let session_id = expected.session_id.as_str();
+        // Compare and remove under one lock, so a claim cannot slip in between the two steps.
+        let removed = {
+            let mut resumable = locked(&self.resumable);
+            match resumable.get(session_id) {
+                Some(current) if Arc::ptr_eq(current, expected) => {
+                    resumable.remove(session_id).is_some()
+                }
+                _ => false,
+            }
+        };
+        if removed {
             locked(&self.resumable_order).retain(|id| id != session_id);
             locked(&self.claimed_resumable).remove(session_id);
         }
-        context
+        removed
     }
 
     /// Whether a handshake may claim `session_id`, live or resumable.
@@ -283,6 +295,36 @@ mod tests {
             );
         });
         assert!(server.get("session").is_some());
+    }
+
+    // A resume-expiry timer may only destroy the exact context it was armed for: by the time it
+    // wakes, the same id can hold a newer park that must survive the stale timer.
+    #[test]
+    fn an_expired_timer_cannot_drop_a_newer_park_of_the_same_id() {
+        let server = SocketServer::new();
+        let make = || {
+            let (sender, _receiver) = tokio::sync::mpsc::channel(8);
+            SocketContext::new(
+                "session".to_string(),
+                1,
+                player::AudioPlayerManager::new(),
+                None,
+                None,
+                sender,
+            )
+        };
+        let stale = make();
+        let current = make();
+        server.insert(Arc::clone(&stale));
+        server.move_to_resumable("session");
+        // The same id was re-parked with another context after the timer had already woken.
+        locked(&server.resumable).insert("session".to_string(), Arc::clone(&current));
+
+        assert!(!server.drop_resumable(&stale));
+        assert!(server.get_any("session").is_some());
+
+        assert!(server.drop_resumable(&current));
+        assert!(server.get_any("session").is_none());
     }
 
     #[test]

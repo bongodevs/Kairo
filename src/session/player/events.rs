@@ -1,4 +1,5 @@
 use super::*;
+use crate::node::metrics::COUNTERS;
 use crate::utils::locked;
 
 // SponsorBlock lookups are best-effort and network-bound. One permit keeps them from occupying more
@@ -28,6 +29,7 @@ impl AudioEventListener for PlayerShared {
                     player.start_update_task();
                 }
                 if let Some(track) = self.current_track() {
+                    COUNTERS.record_play(&track.info.source_name, self.guild_id);
                     // Read what the post-send work needs before the track moves into the event. Only
                     // a normal play seeds lyrics; a transition successor seeds on TrackPromoted.
                     let lyrics_seed = if !self.in_transition.load(Ordering::Acquire) {
