@@ -296,6 +296,13 @@ async fn resolve_track(
     encoded: &Omissible<Option<String>>,
     identifier: &Omissible<String>,
 ) -> RestResult<Option<Box<dyn AudioTrack>>> {
+    let playback = |track| {
+        if state.config().sources.youtube.sabr {
+            crate::sabr::recoverable(track)
+        } else {
+            track
+        }
+    };
     if let Omissible::Present(encoded) = encoded {
         return match encoded {
             Some(encoded) => {
@@ -304,7 +311,7 @@ async fn resolve_track(
                     .decode_track(encoded)
                     .map_err(|err| RestError::from_friendly(&err))?
                     .ok_or_else(|| RestError::bad_request("Could not decode the provided track"))?;
-                Ok(Some(track))
+                Ok(Some(playback(track)))
             }
             None => Ok(None),
         };
@@ -312,7 +319,7 @@ async fn resolve_track(
 
     if let Omissible::Present(identifier) = identifier {
         return match state.manager().load_item(identifier.clone()).await {
-            player::LoadResult::Track(track) => Ok(Some(track)),
+            player::LoadResult::Track(track) => Ok(Some(playback(track))),
             // A PATCH plays a single track, so the client has to load a playlist or search result
             // and pick from it first.
             player::LoadResult::Playlist(_) => Err(RestError::bad_request(

@@ -10,6 +10,7 @@ pub mod node;
 pub mod protocol;
 pub mod rest;
 pub(crate) mod routeplanner;
+pub(crate) mod sabr;
 pub mod session;
 pub(crate) mod sponsorblock;
 pub mod utils;
