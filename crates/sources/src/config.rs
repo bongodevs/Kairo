@@ -1,11 +1,17 @@
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct SourcesConfig {
     pub jiosaavn: JioSaavnConfig,
+    /// Additional provider config tables (`[sources.<name>]`), parsed lazily per source.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
 
 impl SourcesConfig {
@@ -22,6 +28,11 @@ impl SourcesConfig {
             return Err(SourceConfigError::InvalidJioSaavnEndpoint);
         }
         Ok(())
+    }
+
+    /// Parses an arbitrary `[sources.<name>]` subsection into a provider-specific config struct.
+    pub fn section<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, serde_json::Error> {
+        self.extra.get(name).cloned().map(serde_json::from_value).transpose()
     }
 }
 
@@ -57,11 +68,25 @@ pub struct AudioSourcesConfig {
     pub http: bool,
     pub local: bool,
     pub jiosaavn: bool,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, bool>,
 }
 
 impl Default for AudioSourcesConfig {
     fn default() -> Self {
-        Self { http: true, local: false, jiosaavn: true }
+        Self { http: true, local: false, jiosaavn: true, extra: BTreeMap::new() }
+    }
+}
+
+impl AudioSourcesConfig {
+    #[must_use]
+    pub fn is_enabled(&self, name: &str) -> bool {
+        match name {
+            "http" => self.http,
+            "local" => self.local,
+            "jiosaavn" => self.jiosaavn,
+            _ => self.extra.get(name).copied().unwrap_or(false),
+        }
     }
 }
 
@@ -92,5 +117,24 @@ mod tests {
 
         cfg.jiosaavn.endpoint = Some(String::from("https://www.jiosaavn.com/api.php"));
         assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn extra_sources_and_sections_are_extensible() {
+        let enabled: AudioSourcesConfig =
+            serde_json::from_str(r#"{"http":false,"spotify":true}"#).unwrap();
+        assert!(!enabled.is_enabled("http"));
+        assert!(enabled.is_enabled("spotify"));
+        assert!(!enabled.is_enabled("deezer"));
+
+        #[derive(Deserialize, PartialEq, Debug)]
+        struct CustomCfg {
+            market: String,
+        }
+        let cfg: SourcesConfig = serde_json::from_str(r#"{"spotify":{"market":"IN"}}"#).unwrap();
+        assert_eq!(
+            cfg.section::<CustomCfg>("spotify").unwrap(),
+            Some(CustomCfg { market: "IN".into() })
+        );
     }
 }

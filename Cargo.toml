@@ -26,6 +26,7 @@ unsafe_code = "deny"
 [workspace.dependencies]
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 anyhow = "1"
+async-trait = "0.1"
 axum = { version = "0.8", features = ["ws", "http2"] }
 base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
@@ -53,7 +54,7 @@ tracing-subscriber = { version = "0.3", features = ["chrono", "env-filter", "jso
 
 [dependencies]
 anyhow.workspace = true
-async-trait = "0.1"
+async-trait.workspace = true
 axum.workspace = true
 futures-util.workspace = true
 getrandom = "0.3"

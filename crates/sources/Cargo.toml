@@ -7,11 +7,13 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
+async-trait.workspace = true
 base64.workspace = true
 des.workspace = true
 kairo-core = { path = "../core" }
 regex.workspace = true
 reqwest.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 songbird = { path = "../songbird", default-features = false, features = ["driver", "rustls", "tungstenite", "all-codecs"] }

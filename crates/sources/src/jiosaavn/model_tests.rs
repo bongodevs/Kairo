@@ -7,7 +7,8 @@ use kairo_core::Millis;
 use kairo_core::track::codec::SourceTrackCodec;
 use serde_json::json;
 
-use super::model::{ApiTrack, JioSaavnCodec, api_url, build_track, decrypt_media_url};
+use super::codec::JioSaavnCodec;
+use super::model::{ApiTrack, api_url, build_track, decrypt_media_url};
 
 fn encrypt_test_url(url: &str, key: &[u8; 8]) -> String {
     let mut bytes = url.as_bytes().to_vec();
