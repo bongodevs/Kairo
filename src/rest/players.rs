@@ -1,0 +1,406 @@
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use kairo_core::track::Track;
+
+use super::ApiJson;
+use super::ApiQuery;
+use crate::app::AppState;
+use crate::players::filters::Omissible;
+use crate::players::player::{encode_player_update, parse_guild_id};
+use crate::players::{FiltersUpdate, GuildPlayer, PlayerRuntime, VoiceState};
+use crate::tracks::{decode_track, encode_snapshot};
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PlayerResponse {
+    guild_id: String,
+    track: Option<crate::tracks::TrackResponse>,
+    volume: u16,
+    paused: bool,
+    state: PlayerStateResponse,
+    voice: VoiceState,
+    filters: Map<String, Value>,
+}
+
+#[derive(Debug, Serialize)]
+struct PlayerStateResponse {
+    time: u64,
+    position: u64,
+    connected: bool,
+    ping: i64,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UpdatePlayerQuery {
+    #[serde(default)]
+    no_replace: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PlayerUpdateRequest {
+    #[serde(default)]
+    track: Omissible<Option<TrackUpdate>>,
+    #[serde(default)]
+    encoded_track: Omissible<Option<String>>,
+    #[serde(default)]
+    identifier: Omissible<Option<String>>,
+    #[serde(default)]
+    position: Option<u64>,
+    #[serde(default)]
+    end_time: Option<i64>,
+    #[serde(default)]
+    volume: Option<u16>,
+    #[serde(default)]
+    paused: Option<bool>,
+    #[serde(default)]
+    filters: Option<FiltersUpdate>,
+    #[serde(default)]
+    voice: Option<VoiceUpdate>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TrackUpdate {
+    #[serde(default)]
+    encoded: Omissible<Option<String>>,
+    #[serde(default)]
+    identifier: Option<String>,
+    #[serde(default)]
+    user_data: Option<Map<String, Value>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceUpdate {
+    token: Option<String>,
+    endpoint: Option<String>,
+    session_id: Option<String>,
+    channel_id: Option<String>,
+}
+
+pub(crate) async fn list_players(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+) -> Response {
+    let Some(players) = state.sessions.list_players(&session_id) else {
+        return (StatusCode::NOT_FOUND, "Session not found").into_response();
+    };
+    let mut out = Vec::with_capacity(players.len());
+    for player in players {
+        match render_player(&player).await {
+            Ok(res) => out.push(res),
+            Err(status) => return status.into_response(),
+        }
+    }
+    Json(out).into_response()
+}
+
+pub(crate) async fn get_player(
+    State(state): State<AppState>,
+    Path((session_id, guild_id)): Path<(String, String)>,
+) -> Response {
+    let Some(guild_id) = parse_guild_id(&guild_id) else {
+        return (StatusCode::BAD_REQUEST, "Invalid guildId").into_response();
+    };
+    let Some(player) = state.sessions.get_player(&session_id, guild_id) else {
+        return (StatusCode::NOT_FOUND, "Player not found").into_response();
+    };
+    match render_player(&player).await {
+        Ok(res) => Json(res).into_response(),
+        Err(status) => status.into_response(),
+    }
+}
+
+pub(crate) async fn destroy_player(
+    State(state): State<AppState>,
+    Path((session_id, guild_id)): Path<(String, String)>,
+) -> Response {
+    let Some(guild_id) = parse_guild_id(&guild_id) else {
+        return (StatusCode::BAD_REQUEST, "Invalid guildId").into_response();
+    };
+    if state.sessions.user_id(&session_id).is_none() {
+        return (StatusCode::NOT_FOUND, "Session not found").into_response();
+    }
+    if let Some(player) = state.sessions.remove_player(&session_id, guild_id) {
+        player.shutdown().await;
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+pub(crate) async fn update_player(
+    State(state): State<AppState>,
+    Path((session_id, guild_id_raw)): Path<(String, String)>,
+    ApiQuery(query): ApiQuery<UpdatePlayerQuery>,
+    ApiJson(body): ApiJson<PlayerUpdateRequest>,
+) -> Response {
+    let Some(guild_id) = parse_guild_id(&guild_id_raw) else {
+        return (StatusCode::BAD_REQUEST, "Invalid guildId").into_response();
+    };
+    let Some(user_id) = state.sessions.user_id(&session_id) else {
+        return (StatusCode::NOT_FOUND, "Session not found").into_response();
+    };
+
+    if let Some(end_time) = body.end_time
+        && end_time <= 0
+    {
+        return (StatusCode::BAD_REQUEST, "End time must be greater than 0").into_response();
+    }
+    if let Some(volume) = body.volume
+        && volume > 1000
+    {
+        return (StatusCode::BAD_REQUEST, "Volume must be between 0 and 1000").into_response();
+    }
+
+    let parsed_filters = if let Some(filters) = body.filters {
+        let disabled = filters.disabled_by(state.filter_policy);
+        if !disabled.is_empty() {
+            return (
+                StatusCode::BAD_REQUEST,
+                format!("Filters disabled by configuration: {}", disabled.join(", ")),
+            )
+                .into_response();
+        }
+        match filters.into_parts() {
+            Ok(parts) => Some(parts),
+            Err(msg) => return (StatusCode::BAD_REQUEST, msg).into_response(),
+        }
+    } else {
+        None
+    };
+
+    let voice_target = match body.voice {
+        Some(v) => match parse_voice_update(v) {
+            Ok(parsed) => Some(parsed),
+            Err(msg) => return (StatusCode::BAD_REQUEST, msg).into_response(),
+        },
+        None => None,
+    };
+
+    let runtime = PlayerRuntime {
+        sources: state.sources.clone(),
+        codecs: state.codecs.clone(),
+        sessions: state.sessions.clone(),
+        session_id: session_id.clone(),
+        bitrate: state.opus_bitrate,
+        update_interval: state.player_update_interval,
+        connect_timeout: state.voice_connect_timeout,
+    };
+    let Some(player) = state.sessions.get_or_create_player(&session_id, guild_id, runtime) else {
+        return (StatusCode::NOT_FOUND, "Session not found").into_response();
+    };
+
+    if let Some((channel_id, voice_state)) = voice_target {
+        match player.connect_voice(channel_id, user_id, voice_state).await {
+            Ok(true) => {
+                let snap = player.snapshot().await;
+                if let Some(msg) =
+                    encode_player_update(guild_id, snap.position, snap.connected, snap.ping)
+                {
+                    state.sessions.send_update(&session_id, guild_id, msg);
+                }
+            }
+            Ok(false) => {}
+            Err(err) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Failed to connect to voice server: {err}"),
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    if let Some((filters, wire)) = parsed_filters
+        && let Err(msg) = player.set_filters(filters, wire)
+    {
+        return (StatusCode::BAD_REQUEST, msg).into_response();
+    }
+
+    if let Some(volume) = body.volume {
+        player.set_volume(volume);
+    }
+
+    let track_action =
+        resolve_track_action(&state, body.track, body.encoded_track, body.identifier).await;
+    match track_action {
+        TrackAction::Unchanged => {
+            if let Some(paused) = body.paused {
+                player.set_paused(paused);
+            }
+            if let Some(pos) = body.position
+                && let Err(msg) = player.seek(pos).await
+            {
+                return (StatusCode::BAD_REQUEST, msg).into_response();
+            }
+            if let Some(end_time) = body.end_time {
+                player.set_end_time(u64::try_from(end_time).ok());
+            }
+        }
+        TrackAction::Stop => {
+            if let Some(paused) = body.paused {
+                player.set_paused(paused);
+            }
+            player.stop();
+        }
+        TrackAction::Play(track) => {
+            if !(query.no_replace && player.has_active_track()) {
+                let pause = body.paused.unwrap_or(false);
+                let end_ms = body.end_time.and_then(|v| u64::try_from(v).ok());
+                if let Err(err) = player.play(track, body.position, end_ms, pause).await {
+                    return (StatusCode::BAD_REQUEST, err).into_response();
+                }
+            }
+        }
+        TrackAction::Error(status, msg) => return (status, msg).into_response(),
+    }
+
+    match render_player(&player).await {
+        Ok(res) => Json(res).into_response(),
+        Err(status) => status.into_response(),
+    }
+}
+
+enum TrackAction {
+    Unchanged,
+    Stop,
+    Play(Track),
+    Error(StatusCode, String),
+}
+
+async fn resolve_track_action(
+    state: &AppState,
+    track: Omissible<Option<TrackUpdate>>,
+    encoded_track: Omissible<Option<String>>,
+    identifier: Omissible<Option<String>>,
+) -> TrackAction {
+    match track {
+        Omissible::Present(None) => return TrackAction::Stop,
+        Omissible::Present(Some(t)) => {
+            let user_data = t.user_data;
+            let encoded = t.encoded.into_option().flatten();
+            let ident = t.identifier;
+            if encoded.is_none() && ident.is_none() {
+                return TrackAction::Stop;
+            }
+            return load_or_decode_track(state, encoded, ident, user_data).await;
+        }
+        Omissible::Omitted => {}
+    }
+
+    let enc = encoded_track.into_option();
+    let id = identifier.into_option();
+    if let Some(None) = enc
+        && id.is_none()
+    {
+        return TrackAction::Stop;
+    }
+    if enc.is_none() && id.is_none() {
+        return TrackAction::Unchanged;
+    }
+    load_or_decode_track(state, enc.flatten(), id.flatten(), None).await
+}
+
+async fn load_or_decode_track(
+    state: &AppState,
+    encoded: Option<String>,
+    identifier: Option<String>,
+    user_data: Option<Map<String, Value>>,
+) -> TrackAction {
+    let mut track = if let Some(encoded) = encoded {
+        match decode_track(&encoded, &state.codecs) {
+            Ok(t) => t,
+            Err(_) => {
+                return TrackAction::Error(
+                    StatusCode::BAD_REQUEST,
+                    String::from("Invalid encoded track"),
+                );
+            }
+        }
+    } else if let Some(ident) = identifier {
+        match state.sources.load(&ident).await {
+            crate::sources::LoadOutcome::Track(t) => t,
+            crate::sources::LoadOutcome::Search(mut list) => {
+                if list.is_empty() {
+                    return TrackAction::Error(
+                        StatusCode::BAD_REQUEST,
+                        String::from("No track found"),
+                    );
+                }
+                list.remove(0)
+            }
+            crate::sources::LoadOutcome::Playlist(p) => match p.tracks().first() {
+                Some(t) => t.make_clone(),
+                None => {
+                    return TrackAction::Error(
+                        StatusCode::BAD_REQUEST,
+                        String::from("No track found"),
+                    );
+                }
+            },
+            crate::sources::LoadOutcome::Empty => {
+                return TrackAction::Error(StatusCode::BAD_REQUEST, String::from("No track found"));
+            }
+            crate::sources::LoadOutcome::Error { message, .. } => {
+                return TrackAction::Error(StatusCode::BAD_REQUEST, message);
+            }
+        }
+    } else {
+        return TrackAction::Stop;
+    };
+
+    if let Some(data) = user_data {
+        track.set_user_data(data);
+    }
+    TrackAction::Play(track)
+}
+
+fn parse_voice_update(v: VoiceUpdate) -> Result<(u64, VoiceState), String> {
+    let token =
+        v.token.filter(|s| !s.is_empty()).ok_or_else(|| String::from("voice.token is required"))?;
+    let endpoint = v
+        .endpoint
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| String::from("voice.endpoint is required"))?;
+    let session_id = v
+        .session_id
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| String::from("voice.sessionId is required"))?;
+    let channel_raw = v
+        .channel_id
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| String::from("voice.channelId is required"))?;
+    let channel_id =
+        channel_raw.parse::<u64>().map_err(|_| String::from("Invalid voice.channelId"))?;
+    Ok((channel_id, VoiceState { token, endpoint, session_id, channel_id: Some(channel_raw) }))
+}
+
+async fn render_player(player: &GuildPlayer) -> Result<PlayerResponse, StatusCode> {
+    let snap = player.snapshot().await;
+    let track = match snap.track.as_ref() {
+        Some(t) => Some(
+            encode_snapshot(t, player.codecs()).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        ),
+        None => None,
+    };
+    Ok(PlayerResponse {
+        guild_id: player.guild_id().to_string(),
+        track,
+        volume: snap.volume,
+        paused: snap.paused,
+        state: PlayerStateResponse {
+            time: crate::utils::now_millis(),
+            position: snap.position,
+            connected: snap.connected,
+            ping: snap.ping,
+        },
+        voice: snap.voice,
+        filters: snap.filters,
+    })
+}

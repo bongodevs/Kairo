@@ -1,3 +1,325 @@
-mod store;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-pub(crate) use store::{SessionSink, SessionStore, UpdateQueue};
+use tokio::sync::{Notify, mpsc, watch};
+use tokio::task::JoinHandle;
+
+use crate::players::{GuildId, GuildPlayer, PlayerRegistry, PlayerRuntime};
+use crate::utils::locked;
+
+const DEFAULT_RESUME_TIMEOUT: i64 = 60;
+
+#[derive(Clone)]
+pub(crate) struct SessionSink {
+    pub(crate) messages: mpsc::Sender<String>,
+    pub(crate) updates: Arc<UpdateQueue>,
+    pub(crate) cancel: watch::Sender<Option<String>>,
+}
+
+#[derive(Default)]
+pub(crate) struct UpdateQueue {
+    pending: Mutex<HashMap<GuildId, String>>,
+    notify: Notify,
+}
+
+impl UpdateQueue {
+    pub(crate) fn push(&self, guild_id: GuildId, message: String) {
+        locked(&self.pending).insert(guild_id, message);
+        self.notify.notify_one();
+    }
+
+    pub(crate) fn drain(&self) -> Vec<String> {
+        std::mem::take(&mut *locked(&self.pending)).into_values().collect()
+    }
+
+    pub(crate) async fn notified(&self) {
+        self.notify.notified().await;
+    }
+}
+
+#[derive(Clone)]
+struct Session {
+    user_id: u64,
+    players: u32,
+    playing_players: u32,
+    registry: Arc<PlayerRegistry>,
+    outbound: Option<SessionSink>,
+    resuming: bool,
+    timeout: i64,
+}
+
+impl Session {
+    fn new(user_id: u64, timeout: i64) -> Self {
+        Self {
+            user_id,
+            players: 0,
+            playing_players: 0,
+            registry: Arc::new(PlayerRegistry::default()),
+            outbound: None,
+            resuming: false,
+            timeout,
+        }
+    }
+}
+
+struct Paused {
+    session: Session,
+    expiry: JoinHandle<()>,
+}
+
+#[derive(Default)]
+struct Sessions {
+    open: HashMap<String, Session>,
+    paused: HashMap<String, Paused>,
+}
+
+pub(crate) struct SessionStore {
+    inner: Mutex<Sessions>,
+    cleanup: AtomicUsize,
+    idle: Notify,
+    default_timeout: i64,
+}
+
+impl Default for SessionStore {
+    fn default() -> Self {
+        Self::new(DEFAULT_RESUME_TIMEOUT as u64)
+    }
+}
+
+pub(crate) struct ClosedPlayers {
+    store: Arc<SessionStore>,
+    players: Vec<Arc<GuildPlayer>>,
+}
+
+struct CleanupGuard(Arc<SessionStore>);
+
+impl Drop for CleanupGuard {
+    fn drop(&mut self) {
+        self.0.finish_cleanup();
+    }
+}
+
+impl ClosedPlayers {
+    pub(crate) async fn shutdown(self) {
+        let _guard = CleanupGuard(Arc::clone(&self.store));
+        for player in self.players {
+            player.shutdown().await;
+        }
+    }
+}
+
+impl SessionStore {
+    pub(crate) fn new(default_timeout: u64) -> Self {
+        Self {
+            inner: Mutex::new(Sessions::default()),
+            cleanup: AtomicUsize::new(0),
+            idle: Notify::new(),
+            default_timeout: i64::try_from(default_timeout).unwrap_or(i64::MAX),
+        }
+    }
+
+    pub(crate) fn reserve_for(&self, session_id: &str, user_id: u64) -> bool {
+        let mut sessions = locked(&self.inner);
+        if sessions.open.contains_key(session_id) || sessions.paused.contains_key(session_id) {
+            return false;
+        }
+        sessions.open.insert(session_id.to_owned(), Session::new(user_id, self.default_timeout));
+        true
+    }
+
+    pub(crate) fn attach_sink(&self, session_id: &str, sink: SessionSink) -> bool {
+        let mut sessions = locked(&self.inner);
+        if let Some(session) = sessions.open.get_mut(session_id) {
+            session.outbound = Some(sink);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn begin_resume(&self, session_id: &str) -> bool {
+        let mut sessions = locked(&self.inner);
+        let Some(paused) = sessions.paused.remove(session_id) else {
+            return false;
+        };
+        paused.expiry.abort();
+        sessions.open.insert(session_id.to_owned(), paused.session);
+        true
+    }
+
+    pub(crate) fn set_resume(
+        &self,
+        session_id: &str,
+        resuming: Option<bool>,
+        timeout: Option<i64>,
+    ) -> Option<(bool, i64)> {
+        let mut sessions = locked(&self.inner);
+        let session = sessions.open.get_mut(session_id)?;
+        if let Some(r) = resuming {
+            session.resuming = r;
+        }
+        if let Some(t) = timeout {
+            session.timeout = t;
+        }
+        Some((session.resuming, session.timeout))
+    }
+
+    pub(crate) fn user_id(&self, session_id: &str) -> Option<u64> {
+        locked(&self.inner).open.get(session_id).map(|s| s.user_id)
+    }
+
+    pub(crate) fn list_players(&self, session_id: &str) -> Option<Vec<Arc<GuildPlayer>>> {
+        locked(&self.inner).open.get(session_id).map(|s| s.registry.list())
+    }
+
+    pub(crate) fn get_player(
+        &self,
+        session_id: &str,
+        guild_id: GuildId,
+    ) -> Option<Arc<GuildPlayer>> {
+        locked(&self.inner).open.get(session_id)?.registry.get(guild_id)
+    }
+
+    pub(crate) fn get_or_create_player(
+        &self,
+        session_id: &str,
+        guild_id: GuildId,
+        runtime: PlayerRuntime,
+    ) -> Option<Arc<GuildPlayer>> {
+        let (existed, player) = {
+            let guard = locked(&self.inner);
+            let session = guard.open.get(session_id)?;
+            let existed = session.registry.get(guild_id).is_some();
+            let player = session.registry.get_or_create(guild_id, runtime);
+            (existed, player)
+        };
+        if !existed {
+            self.recount(session_id);
+        }
+        Some(player)
+    }
+
+    pub(crate) fn remove_player(
+        &self,
+        session_id: &str,
+        guild_id: GuildId,
+    ) -> Option<Arc<GuildPlayer>> {
+        let removed = locked(&self.inner).open.get(session_id)?.registry.remove(guild_id);
+        if removed.is_some() {
+            self.recount(session_id);
+        }
+        removed
+    }
+
+    pub(crate) fn set_player_playing(&self, session_id: &str, _guild_id: GuildId, _playing: bool) {
+        self.recount(session_id);
+    }
+
+    fn recount(&self, session_id: &str) {
+        let mut sessions = locked(&self.inner);
+        if let Some(session) = sessions.open.get_mut(session_id) {
+            let list = session.registry.list();
+            session.players = u32::try_from(list.len()).unwrap_or(u32::MAX);
+            session.playing_players =
+                u32::try_from(list.iter().filter(|p| p.is_playing()).count()).unwrap_or(u32::MAX);
+        }
+    }
+
+    pub(crate) fn player_totals(&self) -> (u32, u32) {
+        let sessions = locked(&self.inner);
+        let mut total = 0u32;
+        let mut playing = 0u32;
+        for session in sessions.open.values() {
+            total = total.saturating_add(session.players);
+            playing = playing.saturating_add(session.playing_players);
+        }
+        for paused in sessions.paused.values() {
+            total = total.saturating_add(paused.session.players);
+            playing = playing.saturating_add(paused.session.playing_players);
+        }
+        (total, playing)
+    }
+
+    pub(crate) fn send_update(&self, session_id: &str, guild_id: GuildId, message: String) {
+        let sink = locked(&self.inner).open.get(session_id).and_then(|s| s.outbound.clone());
+        if let Some(sink) = sink {
+            sink.updates.push(guild_id, message);
+        }
+    }
+
+    pub(crate) async fn send_lifecycle(&self, session_id: &str, message: String) {
+        let tx = locked(&self.inner)
+            .open
+            .get(session_id)
+            .and_then(|s| Some(s.outbound.as_ref()?.messages.clone()));
+        if let Some(tx) = tx {
+            let _ = tx.send(message).await;
+        }
+    }
+
+    pub(crate) fn close_or_pause(self: &Arc<Self>, session_id: &str) -> Option<ClosedPlayers> {
+        let mut sessions = locked(&self.inner);
+        let mut session = sessions.open.remove(session_id)?;
+        session.outbound = None;
+        if session.resuming {
+            let window = Duration::from_secs(u64::try_from(session.timeout).unwrap_or(0));
+            let store = Arc::clone(self);
+            let id = session_id.to_owned();
+            let expiry = tokio::spawn(async move {
+                tokio::time::sleep(window).await;
+                let players = {
+                    let mut sessions = locked(&store.inner);
+                    sessions.paused.remove(&id).map(|p| p.session.registry.drain())
+                };
+                if let Some(players) = players {
+                    for p in players {
+                        p.shutdown().await;
+                    }
+                }
+            });
+            sessions.paused.insert(session_id.to_owned(), Paused { session, expiry });
+            None
+        } else {
+            let players = session.registry.drain();
+            self.cleanup.fetch_add(1, Ordering::AcqRel);
+            Some(ClosedPlayers { store: Arc::clone(self), players })
+        }
+    }
+
+    pub(crate) async fn shutdown_all(self: &Arc<Self>) {
+        let (sinks, registries) = {
+            let mut sessions = locked(&self.inner);
+            let mut sinks = Vec::new();
+            let mut registries = Vec::new();
+            for (_, mut session) in sessions.open.drain() {
+                if let Some(sink) = session.outbound.take() {
+                    sinks.push(sink);
+                }
+                registries.push(session.registry);
+            }
+            for (_, paused) in sessions.paused.drain() {
+                paused.expiry.abort();
+                registries.push(paused.session.registry);
+            }
+            (sinks, registries)
+        };
+        for sink in sinks {
+            let _ = sink.cancel.send(Some(String::from("shutting down")));
+        }
+        for registry in registries {
+            for player in registry.drain() {
+                player.shutdown().await;
+            }
+        }
+        while self.cleanup.load(Ordering::Acquire) > 0 {
+            self.idle.notified().await;
+        }
+    }
+
+    fn finish_cleanup(&self) {
+        if self.cleanup.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.idle.notify_waiters();
+        }
+    }
+}

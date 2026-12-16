@@ -58,8 +58,11 @@ Not now: runtime plugins, YouTube, other providers (Spotify, Apple, Deezer, ...)
 Do not build them. Do not design them out.
 
 ## Reference code
-`./reference` (inside this repo) is read-only. Never edit it, never commit it (gitignored).
-Never mention any reference project in code, comments or commit messages.
+- `./reference` (inside this repo) is read-only, **except** `./reference/songbird` (`https://github.com/appujet/songbird`), which is our editable pure-Rust Songbird fork. Never commit `./reference` (gitignored).
+- **STRICT RULE — NEVER copy anything from `./reference/Ibuki`:** Do NOT copy code, structure, patterns, filter adapters, or implementations from `reference/Ibuki`. Keep all Kairo and Songbird fork code original.
+- **No SDK directly in Songbird:** Keep `reference/songbird` free of `kairo-plugin-api` / `abi_stable` plugin SDKs; expose a pure-Rust filter trait in `songbird` and wire Kairo's own `crates/audio` filters into it.
+- **Pure-Rust Opus in Songbird:** Replace `opus2` / `libopus` with `https://github.com/restsend/opus-rs` so the audio and voice path stays 100% pure Rust (zero C dependencies).
+- Never mention any reference project in code, comments or commit messages.
 
 ## Workflow (one feature at a time)
 1. Pick the top item with `pull_next_todo` from Devlog, then `start_task` on it. That queue mirrors

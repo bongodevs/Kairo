@@ -1,22 +1,40 @@
-mod events;
-mod filters;
+pub(crate) mod filter_chain;
+pub(crate) mod filters;
+pub(crate) mod manager;
+pub(crate) mod player;
 
-mod frame_stats;
-mod messages;
-mod patch;
-#[cfg(test)]
-#[path = "../tests/player_placeholder_events.rs"]
-mod placeholder_events;
-mod presence;
-mod registry;
-mod resume;
-mod settings;
-mod voice_bridge;
+use std::fmt;
+use std::str::FromStr;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct GuildId(u64);
+
+impl GuildId {
+    pub(crate) const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    pub(crate) const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for GuildId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl FromStr for GuildId {
+    type Err = std::num::ParseIntError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.parse().map(Self)
+    }
+}
 
 #[cfg(test)]
 pub(crate) use filters::FILTER_NAMES;
-pub(crate) use filters::FilterPolicy;
-pub(crate) use frame_stats::{FrameStats, FrameWindow, summarize};
-pub(crate) use messages::{active_player_update_messages, player_response, player_update_messages};
-pub(crate) use patch::patch_player;
-pub(crate) use registry::{GuildId, PlayerEntry, PlayerRegistry};
+pub(crate) use filters::{FilterPolicy, FiltersUpdate};
+pub(crate) use manager::PlayerRegistry;
+pub(crate) use player::{GuildPlayer, PlayerRuntime, VoiceState};

@@ -1,3 +1,141 @@
-pub(crate) mod extract;
-pub(crate) mod middleware;
+pub(crate) mod players;
 pub(crate) mod routes;
+
+use std::net::SocketAddr;
+use std::time::Instant;
+
+use axum::Json;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{ConnectInfo, FromRequest, FromRequestParts, Request, State};
+use axum::http::header::{AUTHORIZATION, HeaderName};
+use axum::http::request::Parts;
+use axum::http::{HeaderValue, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use serde::de::DeserializeOwned;
+
+use crate::app::AppState;
+
+pub(crate) fn authorize_secret(provided: Option<&str>, expected: Option<&str>) -> bool {
+    match (provided, expected) {
+        (None, None) => true,
+        (Some(a), Some(b)) => constant_time_eq(a.as_bytes(), b.as_bytes()),
+        _ => false,
+    }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+pub(crate) async fn auth_middleware(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let provided = req.headers().get(AUTHORIZATION).and_then(|v| v.to_str().ok());
+    if !authorize_secret(provided, state.password.as_deref()) {
+        return (StatusCode::UNAUTHORIZED, "Invalid authorization").into_response();
+    }
+    next.run(req).await
+}
+
+pub(crate) async fn request_log_middleware(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if !state.request_log.enabled {
+        return next.run(req).await;
+    }
+    let method = req.method().clone();
+    let path = req.uri().path().to_owned();
+    let query = state
+        .request_log
+        .include_query_string
+        .then(|| req.uri().query().map(str::to_owned))
+        .flatten();
+    let remote = state
+        .request_log
+        .include_client_info
+        .then(|| req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.to_string()))
+        .flatten();
+
+    if state.request_log.before_request {
+        tracing::info!(%method, %path, ?query, ?remote, "http request started");
+    }
+    let started = Instant::now();
+    let response = next.run(req).await;
+    let elapsed_ms = started.elapsed().as_millis();
+    tracing::info!(
+        %method,
+        %path,
+        ?query,
+        ?remote,
+        status = response.status().as_u16(),
+        elapsed_ms,
+        "http request completed"
+    );
+    response
+}
+
+pub(crate) struct ApiJson<T>(pub(crate) T);
+
+impl<S, T> FromRequest<S> for ApiJson<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned,
+{
+    type Rejection = Response;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        match Json::<T>::from_request(req, state).await {
+            Ok(Json(value)) => Ok(Self(value)),
+            Err(err) => Err(json_rejection(err)),
+        }
+    }
+}
+
+fn json_rejection(err: JsonRejection) -> Response {
+    let status = match err {
+        JsonRejection::BytesRejection(_) => StatusCode::BAD_REQUEST,
+        _ => StatusCode::BAD_REQUEST,
+    };
+    (status, err.body_text()).into_response()
+}
+
+pub(crate) struct ApiQuery<T>(pub(crate) T);
+
+impl<S, T> FromRequestParts<S> for ApiQuery<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned,
+{
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        match axum::extract::Query::<T>::from_request_parts(parts, state).await {
+            Ok(axum::extract::Query(value)) => Ok(Self(value)),
+            Err(err) => Err(query_rejection(err)),
+        }
+    }
+}
+
+fn query_rejection(err: QueryRejection) -> Response {
+    (StatusCode::BAD_REQUEST, err.body_text()).into_response()
+}
+
+pub(crate) async fn api_version_header(req: Request, next: Next) -> Response {
+    let mut response = next.run(req).await;
+    response
+        .headers_mut()
+        .insert(HeaderName::from_static("lavalink-api-version"), HeaderValue::from_static("4"));
+    response
+}

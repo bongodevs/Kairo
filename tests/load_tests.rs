@@ -26,8 +26,6 @@ use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::http::header::HeaderName;
-use voice::crypto::{KEY_LEN, TransportCipher, XCHACHA_MODE};
-use voice::udp::rtp::{RTP_HEADER_LEN, Rtp};
 
 fn current_fd_count() -> usize {
     fs::read_dir("/proc/self/fd").map(|iter| iter.count()).unwrap_or(0)
@@ -332,29 +330,7 @@ fn test_stage_breakdown_cost() {
     }
     let opus_encode_us = t0.elapsed().as_nanos() as f64 / ITERS as f64 / 1_000.0;
 
-    // 5. DAVE / Transport AEAD encrypt (XChaCha20Poly1305)
-    let key = [0x42_u8; KEY_LEN];
-    let mut cipher = TransportCipher::new(XCHACHA_MODE, &key).unwrap();
-    let mut header_buf = [0u8; RTP_HEADER_LEN];
-    let mut rtp_packet = vec![0u8; 1500];
-    let payload = &[0xAA_u8; 160];
-    let t0 = Instant::now();
-    for _ in 0..ITERS {
-        let mut rtp = Rtp::new(0x1234_5678);
-        rtp.next_header(&mut header_buf, false);
-        let _ = cipher.seal(&header_buf, payload, &mut rtp_packet);
-    }
-    let encrypt_us = t0.elapsed().as_nanos() as f64 / ITERS as f64 / 1_000.0;
-
-    // 6. RTP header write
-    let mut rtp = Rtp::new(0x1234_5678);
-    let t0 = Instant::now();
-    for _ in 0..ITERS {
-        rtp.next_header(&mut header_buf, false);
-    }
-    let rtp_us = t0.elapsed().as_nanos() as f64 / ITERS as f64 / 1_000.0;
-
-    // 7. UDP Socket Send to loopback
+    // 5. UDP Socket Send to loopback
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let (tx_sock, _rx_sock, target_addr) = rt.block_on(async {
         let tx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -370,13 +346,7 @@ fn test_stage_breakdown_cost() {
     }
     let udp_send_us = t0.elapsed().as_nanos() as f64 / ITERS as f64 / 1_000.0;
 
-    let total_us = decode_us
-        + resample_us
-        + filter_sum_us
-        + opus_encode_us
-        + encrypt_us
-        + rtp_us
-        + udp_send_us;
+    let total_us = decode_us + resample_us + filter_sum_us + opus_encode_us + udp_send_us;
 
     println!("\n{:<30} {:>12} {:>10}", "Pipeline Stage", "Time (µs)", "Share (%)");
     println!("{:-<54}", "");
@@ -471,19 +441,7 @@ fn test_stage_breakdown_cost() {
     );
     println!(
         "{:<30} {:>12.2} {:>9.1}%",
-        "5. DAVE Transport AEAD",
-        encrypt_us,
-        (encrypt_us / total_us) * 100.0
-    );
-    println!(
-        "{:<30} {:>12.2} {:>9.1}%",
-        "6. RTP Packetization",
-        rtp_us,
-        (rtp_us / total_us) * 100.0
-    );
-    println!(
-        "{:<30} {:>12.2} {:>9.1}%",
-        "7. UDP Socket Send",
+        "5. UDP Socket Send",
         udp_send_us,
         (udp_send_us / total_us) * 100.0
     );

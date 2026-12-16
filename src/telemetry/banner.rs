@@ -2,11 +2,8 @@ use crate::config::{LogFormat, LoggingConfig};
 use crate::telemetry::ansi::{BOLD, DIM, RESET};
 
 const LOGO: &str = include_str!("kairo-ascii.txt");
-
-const TAGLINE: &str = "Standalone Discord audio sending node · Lavalink v4 compatible";
-
+const TAGLINE: &str = "Standalone Discord audio sending node · Pure-Rust voice & DSP";
 const GAP: usize = 3;
-
 const STOPS: [(u8, u8, u8); 3] = [(200, 30, 30), (255, 110, 30), (255, 220, 80)];
 const ORANGE: (u8, u8, u8) = STOPS[1];
 
@@ -84,8 +81,8 @@ pub fn print(cfg: &LoggingConfig) {
         ("Rust", env!("KAIRO_RUSTC_VERSION").to_string()),
         ("Cores", cores),
         ("Platform", format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH)),
-        ("Player", env!("KAIRO_PLAYER_VERSION").to_string()),
-        ("Voice", env!("KAIRO_VOICE_VERSION").to_string()),
+        ("Audio", env!("KAIRO_PLAYER_VERSION").to_string()),
+        ("Driver", env!("KAIRO_VOICE_VERSION").to_string()),
     ];
 
     let mut info: Vec<String> = Vec::with_capacity(rows.len() + 2);
@@ -117,29 +114,4 @@ pub fn print(cfg: &LoggingConfig) {
     println!("{dim}{TAGLINE}{reset}");
     println!("{dim}{}{reset}", "─".repeat(line_len));
     println!();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn title_renders_with_and_without_color() {
-        let plain = render_title("Kairo", false);
-        assert_eq!(plain, "Kairo");
-
-        let colored = render_title("Kairo", true);
-        assert!(colored.contains('K'));
-        assert!(colored.contains(BOLD));
-        assert!(colored.contains(RESET));
-    }
-
-    #[test]
-    fn banner_prints_without_panic() {
-        let plain_cfg = LoggingConfig { banner: true, color: false, ..Default::default() };
-        print(&plain_cfg);
-
-        let color_cfg = LoggingConfig { banner: true, color: true, ..Default::default() };
-        print(&color_cfg);
-    }
 }

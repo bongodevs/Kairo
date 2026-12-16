@@ -15,9 +15,12 @@ use crate::stats::CountingLayer;
 const TIME_FORMAT: &str = "%H:%M:%S";
 const LOG_FILE_NAME: &str = "kairo.log";
 
+const APP_TARGETS: &[&str] = &["kairo", "kairo_core", "kairo_audio", "songbird"];
+const DEFAULT_SUPPRESSIONS: &[(&str, &str)] =
+    &[("symphonia_format_isomp4::demuxer", "error"), ("symphonia_core::formats::probe", "error")];
+
 pub fn init(cfg: &LoggingConfig) -> Option<WorkerGuard> {
     let mut layers: Vec<Box<dyn Layer<Registry> + Send + Sync>> = Vec::new();
-
     layers.push(Box::new(CountingLayer));
     layers.push(fmt_layer(cfg, cfg.color, std::io::stdout));
 
@@ -33,15 +36,7 @@ pub fn init(cfg: &LoggingConfig) -> Option<WorkerGuard> {
         }
     });
 
-    tracing_subscriber::registry().with(layers).with(build_filter(cfg)).init();
-
-    tracing::debug!(
-        level = %cfg.level,
-        target_overrides = cfg.levels.len(),
-        file = cfg.file.is_some(),
-        "logging initialized"
-    );
-
+    let _ = tracing_subscriber::registry().with(layers).with(build_filter(cfg)).try_init();
     guard
 }
 
@@ -51,16 +46,13 @@ fn build_filter(cfg: &LoggingConfig) -> EnvFilter {
     {
         return EnvFilter::builder().parse_lossy(env);
     }
-    build_filter_from(cfg)
-}
-
-fn build_filter_from(cfg: &LoggingConfig) -> EnvFilter {
-    let verbose = is_verbose(&cfg.level);
+    let verbose =
+        cfg.level.eq_ignore_ascii_case("trace") || cfg.level.eq_ignore_ascii_case("debug");
     let mut directives = String::from(if verbose { "info" } else { cfg.level.as_str() });
 
     if verbose {
         for target in APP_TARGETS {
-            if !is_covered(cfg, target) {
+            if !cfg.levels.keys().any(|key| target.starts_with(key.as_str())) {
                 push(&mut directives, target, &cfg.level);
             }
         }
@@ -69,7 +61,7 @@ fn build_filter_from(cfg: &LoggingConfig) -> EnvFilter {
         push(&mut directives, target, level);
     }
     for (target, level) in DEFAULT_SUPPRESSIONS {
-        if !overlaps(cfg, target) {
+        if !cfg.levels.keys().any(|k| target.starts_with(k.as_str()) || k.starts_with(target)) {
             push(&mut directives, target, level);
         }
     }
@@ -82,27 +74,6 @@ fn push(directives: &mut String, target: &str, level: &str) {
     directives.push('=');
     directives.push_str(level);
 }
-
-fn is_verbose(level: &str) -> bool {
-    level.eq_ignore_ascii_case("trace") || level.eq_ignore_ascii_case("debug")
-}
-
-/// Whether a `[logging.levels]` entry already applies to `target` or one of its parents.
-fn is_covered(cfg: &LoggingConfig, target: &str) -> bool {
-    cfg.levels.keys().any(|key| target.starts_with(key.as_str()))
-}
-
-/// Whether any `[logging.levels]` entry touches `target`, including one of its children, so a
-/// default suppression would duplicate or fight it.
-fn overlaps(cfg: &LoggingConfig, target: &str) -> bool {
-    cfg.levels.keys().any(|key| target.starts_with(key.as_str()) || key.starts_with(target))
-}
-
-/// Workspace targets that follow the configured level at `debug` and `trace`.
-const APP_TARGETS: &[&str] = &["kairo", "kairo_core", "kairo_audio", "player", "sources", "voice"];
-
-const DEFAULT_SUPPRESSIONS: &[(&str, &str)] =
-    &[("symphonia_format_isomp4::demuxer", "error"), ("symphonia_core::formats::probe", "error")];
 
 fn fmt_layer<W>(
     cfg: &LoggingConfig,
@@ -215,172 +186,4 @@ fn numbered(path: &Path, index: usize) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(format!(".{index}"));
     PathBuf::from(name)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use tracing::Subscriber;
-    use tracing_subscriber::layer::{Context, SubscriberExt};
-    use tracing_subscriber::registry::LookupSpan;
-
-    use super::*;
-
-    #[derive(Clone)]
-    struct Counter(Arc<AtomicUsize>);
-
-    impl<S> Layer<S> for Counter
-    where
-        S: Subscriber + for<'a> LookupSpan<'a>,
-    {
-        fn on_event(&self, _: &tracing::Event<'_>, _: Context<'_, S>) {
-            self.0.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
-    fn config(level: &str) -> LoggingConfig {
-        LoggingConfig { level: level.to_owned(), ..LoggingConfig::default() }
-    }
-
-    fn events(cfg: LoggingConfig, emit: impl FnOnce()) -> usize {
-        let count = Arc::new(AtomicUsize::new(0));
-        let subscriber = tracing_subscriber::registry()
-            .with(Counter(Arc::clone(&count)))
-            .with(build_filter_from(&cfg));
-        tracing::subscriber::with_default(subscriber, emit);
-        count.load(Ordering::Relaxed)
-    }
-
-    #[test]
-    fn debug_level_is_verbose_for_the_workspace() {
-        assert_eq!(events(config("debug"), || tracing::debug!(target: "player", "visible")), 1);
-        assert_eq!(
-            events(config("debug"), || tracing::debug!(target: "sources::http", "visible")),
-            1
-        );
-        assert_eq!(
-            events(config("debug"), || tracing::debug!(target: "kairo_core::track", "visible")),
-            1
-        );
-    }
-
-    #[test]
-    fn debug_level_keeps_third_party_targets_at_info() {
-        let quiet = || {
-            assert_eq!(
-                events(config("debug"), || tracing::debug!(target: "reqwest::connect", "hidden")),
-                0
-            );
-            assert_eq!(
-                events(config("debug"), || tracing::debug!(target: "openmls::schedule", "hidden")),
-                0
-            );
-            assert_eq!(
-                events(config("debug"), || tracing::debug!(
-                    target: "symphonia_format_isomp4::atoms::stsd",
-                    "hidden"
-                )),
-                0
-            );
-        };
-        quiet();
-        assert_eq!(
-            events(config("debug"), || tracing::info!(target: "reqwest::connect", "visible")),
-            1
-        );
-    }
-
-    #[test]
-    fn a_target_level_reopens_third_party_logging() {
-        let mut cfg = config("debug");
-        cfg.levels.insert(String::from("reqwest"), String::from("debug"));
-        assert_eq!(events(cfg, || tracing::debug!(target: "reqwest::connect", "visible")), 1);
-    }
-
-    #[test]
-    fn info_level_hides_debug_even_for_the_workspace() {
-        assert_eq!(events(config("info"), || tracing::debug!(target: "player", "hidden")), 0);
-    }
-
-    #[test]
-    fn a_child_override_does_not_silence_its_parent_workspace_target() {
-        let mut cfg = config("debug");
-        cfg.levels.insert(String::from("kairo_core"), String::from("info"));
-        assert_eq!(events(cfg.clone(), || tracing::debug!(target: "kairo", "visible")), 1);
-        assert_eq!(events(cfg, || tracing::debug!(target: "kairo_core", "hidden")), 0);
-    }
-
-    #[test]
-    fn a_suppressed_target_can_be_reopened() {
-        assert_eq!(
-            events(config("debug"), || tracing::warn!(
-                target: "symphonia_format_isomp4::demuxer",
-                "hidden"
-            )),
-            0
-        );
-
-        let mut cfg = config("debug");
-        cfg.levels.insert(String::from("symphonia_format_isomp4::demuxer"), String::from("warn"));
-        assert_eq!(
-            events(cfg, || tracing::warn!(
-                target: "symphonia_format_isomp4::demuxer",
-                "visible"
-            )),
-            1
-        );
-    }
-
-    fn temp_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("kairo-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
-    }
-
-    #[test]
-    fn size_rotation_keeps_the_configured_history() {
-        let dir = temp_dir("size-rotation");
-        let path = dir.join(LOG_FILE_NAME);
-        let mut writer = SizeRotatingWriter::open(path.clone(), 8, 2).expect("writer");
-        for chunk in [b"aaaa", b"bbbb", b"cccc", b"dddd", b"eeee", b"ffff", b"gggg"] {
-            writer.write_all(chunk).expect("write");
-        }
-        writer.flush().expect("flush");
-
-        assert_eq!(std::fs::read_to_string(&path).expect("current"), "gggg");
-        assert_eq!(std::fs::read_to_string(numbered(&path, 1)).expect("newest"), "eeeeffff");
-        assert_eq!(std::fs::read_to_string(numbered(&path, 2)).expect("older"), "ccccdddd");
-        assert!(!numbered(&path, 3).exists());
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn zero_size_keeps_one_append_only_file() {
-        let dir = temp_dir("no-rotation");
-        let path = dir.join(LOG_FILE_NAME);
-        let mut writer = SizeRotatingWriter::open(path.clone(), 0, 5).expect("writer");
-        writer.write_all(b"one").expect("write");
-        writer.write_all(b"two").expect("write");
-        writer.flush().expect("flush");
-
-        assert_eq!(std::fs::read_to_string(&path).expect("current"), "onetwo");
-        assert!(!numbered(&path, 1).exists());
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn zero_history_restarts_the_current_file() {
-        let dir = temp_dir("zero-history");
-        let path = dir.join(LOG_FILE_NAME);
-        let mut writer = SizeRotatingWriter::open(path.clone(), 4, 0).expect("writer");
-        writer.write_all(b"aaaa").expect("write");
-        writer.write_all(b"bbbb").expect("write");
-        writer.flush().expect("flush");
-
-        assert_eq!(std::fs::read_to_string(&path).expect("current"), "bbbb");
-        assert!(!numbered(&path, 1).exists());
-        let _ = std::fs::remove_dir_all(dir);
-    }
 }

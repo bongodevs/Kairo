@@ -1,0 +1,356 @@
+use std::net::IpAddr;
+use std::str::FromStr;
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use super::{ApiJson, ApiQuery};
+use crate::app::AppState;
+use crate::sources::LoadOutcome;
+use crate::stats;
+use crate::tracks::{TrackResponse, decode_track, encode_track, to_response as track_to_response};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub(crate) async fn version() -> &'static str {
+    VERSION
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VersionInfo {
+    semver: String,
+    major: u32,
+    minor: u32,
+    patch: u32,
+    pre_release: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GitInfo {
+    branch: String,
+    commit: String,
+    commit_time: i64,
+}
+
+#[derive(Serialize)]
+struct PluginMeta {
+    name: String,
+    version: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InfoResponse {
+    version: VersionInfo,
+    build_time: i64,
+    git: GitInfo,
+    jvm: String,
+    lavaplayer: String,
+    source_managers: Vec<String>,
+    filters: Vec<String>,
+    plugins: Vec<PluginMeta>,
+}
+
+pub(crate) async fn info(State(state): State<AppState>) -> Json<InfoResponse> {
+    let (core, pre) = VERSION.split_once('-').unwrap_or((VERSION, ""));
+    let mut parts = core.split('.');
+    let num = |p: Option<&str>| p.and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    let epoch = |k: Option<&'static str>| k.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+    Json(InfoResponse {
+        version: VersionInfo {
+            semver: VERSION.to_owned(),
+            major: num(parts.next()),
+            minor: num(parts.next()),
+            patch: num(parts.next()),
+            pre_release: (!pre.is_empty()).then(|| pre.to_owned()),
+        },
+        build_time: epoch(option_env!("KAIRO_BUILD_TIME_UNIX_MS")),
+        git: GitInfo {
+            branch: option_env!("KAIRO_GIT_BRANCH").unwrap_or_default().to_owned(),
+            commit: option_env!("KAIRO_GIT_COMMIT").unwrap_or_default().to_owned(),
+            commit_time: epoch(option_env!("KAIRO_GIT_COMMIT_TIME_UNIX_MS")),
+        },
+        jvm: String::from("n/a"),
+        lavaplayer: String::from("n/a"),
+        source_managers: state.sources.source_names(),
+        filters: state.filter_policy.enabled_names().map(str::to_owned).collect(),
+        plugins: Vec::new(),
+    })
+}
+
+pub(crate) async fn get_stats(State(state): State<AppState>) -> Json<stats::StatsPayload> {
+    Json(stats::collect_stats(&state, false))
+}
+
+pub(crate) async fn metrics(State(state): State<AppState>) -> Response {
+    if state.metrics_endpoint.is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    (
+        StatusCode::OK,
+        [(axum::http::header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")],
+        stats::render_prometheus(&state),
+    )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct LoadQuery {
+    identifier: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LoadResponse {
+    load_type: &'static str,
+    data: Option<LoadData>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum LoadData {
+    Track(TrackResponse),
+    Playlist(PlaylistResponse),
+    Search(Vec<TrackResponse>),
+    Error(ExceptionResponse),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PlaylistResponse {
+    info: PlaylistInfo,
+    plugin_info: Map<String, Value>,
+    tracks: Vec<TrackResponse>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PlaylistInfo {
+    name: String,
+    selected_track: i32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExceptionResponse {
+    message: Option<String>,
+    severity: &'static str,
+    cause: String,
+    cause_stack_trace: String,
+}
+
+pub(crate) async fn loadtracks(
+    State(state): State<AppState>,
+    ApiQuery(query): ApiQuery<LoadQuery>,
+) -> Json<LoadResponse> {
+    let outcome = state.sources.load(&query.identifier).await;
+    let res = match outcome {
+        LoadOutcome::Track(track) => {
+            let source = track.info().map_or("unknown", |i| i.source_name.as_str()).to_owned();
+            match encode_track(&track, &state.codecs) {
+                Ok(t) => {
+                    state.search_metrics.record_load(&source, "track");
+                    LoadResponse { load_type: "track", data: Some(LoadData::Track(t)) }
+                }
+                Err(err) => {
+                    state.search_metrics.record_load(&source, "error");
+                    LoadResponse {
+                        load_type: "error",
+                        data: Some(LoadData::Error(ExceptionResponse {
+                            message: Some(err.to_string()),
+                            severity: "fault",
+                            cause: err.to_string(),
+                            cause_stack_trace: String::new(),
+                        })),
+                    }
+                }
+            }
+        }
+        LoadOutcome::Playlist(playlist) => {
+            let source = playlist
+                .tracks()
+                .first()
+                .and_then(|t| t.info())
+                .map_or("unknown", |i| i.source_name.as_str())
+                .to_owned();
+            state.search_metrics.record_load(&source, "playlist");
+            let mut tracks = Vec::with_capacity(playlist.tracks().len());
+            for track in playlist.tracks() {
+                if let Ok(encoded) = encode_track(track, &state.codecs) {
+                    tracks.push(encoded);
+                }
+            }
+            let selected_track =
+                playlist.selected_track_index().and_then(|i| i32::try_from(i).ok()).unwrap_or(-1);
+            LoadResponse {
+                load_type: "playlist",
+                data: Some(LoadData::Playlist(PlaylistResponse {
+                    info: PlaylistInfo { name: playlist.name().to_owned(), selected_track },
+                    plugin_info: Map::new(),
+                    tracks,
+                })),
+            }
+        }
+        LoadOutcome::Search(list) => {
+            let source = list
+                .first()
+                .and_then(|t| t.info())
+                .map_or("unknown", |i| i.source_name.as_str())
+                .to_owned();
+            let mut tracks = Vec::with_capacity(list.len());
+            for track in &list {
+                if let Ok(encoded) = encode_track(track, &state.codecs) {
+                    tracks.push(encoded);
+                }
+            }
+            if tracks.is_empty() {
+                state.search_metrics.record_load(&source, "empty");
+                LoadResponse { load_type: "empty", data: None }
+            } else {
+                state.search_metrics.record_load(&source, "search");
+                LoadResponse { load_type: "search", data: Some(LoadData::Search(tracks)) }
+            }
+        }
+        LoadOutcome::Empty => {
+            state.search_metrics.record_load("none", "empty");
+            LoadResponse { load_type: "empty", data: None }
+        }
+        LoadOutcome::Error { message, severity, cause } => {
+            state.search_metrics.record_load("none", "error");
+            LoadResponse {
+                load_type: "error",
+                data: Some(LoadData::Error(ExceptionResponse {
+                    message: Some(message),
+                    severity: match severity {
+                        kairo_core::ExceptionSeverity::Common => "common",
+                        kairo_core::ExceptionSeverity::Suspicious => "suspicious",
+                        kairo_core::ExceptionSeverity::Fault => "fault",
+                    },
+                    cause,
+                    cause_stack_trace: String::new(),
+                })),
+            }
+        }
+    };
+    Json(res)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DecodeQuery {
+    #[serde(default)]
+    encoded_track: Option<String>,
+    #[serde(default)]
+    track: Option<String>,
+}
+
+pub(crate) async fn decodetrack(
+    State(state): State<AppState>,
+    ApiQuery(query): ApiQuery<DecodeQuery>,
+) -> Response {
+    let Some(encoded) = query.encoded_track.or(query.track) else {
+        return (StatusCode::BAD_REQUEST, "No track to decode provided").into_response();
+    };
+    let Ok(track) = decode_track(&encoded, &state.codecs) else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to decode track").into_response();
+    };
+    let snap = track.snapshot(track.initial_position());
+    match track_to_response(&encoded, &snap) {
+        Ok(res) => Json(res).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "Failed to decode track").into_response(),
+    }
+}
+
+pub(crate) async fn decodetracks(
+    State(state): State<AppState>,
+    ApiJson(encoded_tracks): ApiJson<Vec<String>>,
+) -> Response {
+    if encoded_tracks.is_empty() {
+        return (StatusCode::BAD_REQUEST, "No tracks to decode provided").into_response();
+    }
+    let mut out = Vec::with_capacity(encoded_tracks.len());
+    for encoded in &encoded_tracks {
+        let Ok(track) = decode_track(encoded, &state.codecs) else {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to decode track").into_response();
+        };
+        let snap = track.snapshot(track.initial_position());
+        match track_to_response(encoded, &snap) {
+            Ok(res) => out.push(res),
+            Err(_) => {
+                return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to decode track")
+                    .into_response();
+            }
+        }
+    }
+    Json(out).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SessionPatch {
+    #[serde(default)]
+    resuming: Option<bool>,
+    #[serde(default)]
+    timeout: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct SessionPatchResponse {
+    resuming: bool,
+    timeout: i64,
+}
+
+pub(crate) async fn update_session(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+    ApiJson(body): ApiJson<SessionPatch>,
+) -> Response {
+    match state.sessions.set_resume(&session_id, body.resuming, body.timeout) {
+        Some((resuming, timeout)) => {
+            Json(SessionPatchResponse { resuming, timeout }).into_response()
+        }
+        None => (StatusCode::NOT_FOUND, "Session not found").into_response(),
+    }
+}
+
+pub(crate) async fn routeplanner_status(State(state): State<AppState>) -> Response {
+    match &state.route_planner {
+        Some(planner) => Json(planner.status()).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct FreeAddressBody {
+    address: String,
+}
+
+pub(crate) async fn routeplanner_free_address(
+    State(state): State<AppState>,
+    ApiJson(body): ApiJson<FreeAddressBody>,
+) -> Response {
+    let Some(planner) = &state.route_planner else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Can't access disabled route planner")
+            .into_response();
+    };
+    let Ok(addr) = IpAddr::from_str(body.address.trim()) else {
+        return (StatusCode::BAD_REQUEST, format!("Invalid address: {}", body.address))
+            .into_response();
+    };
+    planner.free_address(addr);
+    StatusCode::NO_CONTENT.into_response()
+}
+
+pub(crate) async fn routeplanner_free_all(State(state): State<AppState>) -> Response {
+    let Some(planner) = &state.route_planner else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Can't access disabled route planner")
+            .into_response();
+    };
+    planner.free_all();
+    StatusCode::NO_CONTENT.into_response()
+}
