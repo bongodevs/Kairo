@@ -9,7 +9,6 @@ use songbird::driver::AudioFilter;
 
 /// Pure-Rust DSP chain implementing [`AudioFilter`] for Songbird's mixer.
 pub(crate) struct KairoFilterChain {
-    config: Filters,
     high_pass: Option<HighPass>,
     cutoff_low_pass: Option<CutoffLowPass>,
     normalization: Option<Normalization>,
@@ -31,51 +30,28 @@ pub(crate) struct KairoFilterChain {
 impl KairoFilterChain {
     pub(crate) fn new(config: Filters) -> Result<Self, FilterError> {
         config.validate()?;
-        let high_pass = config.high_pass.filter(|c| c.is_enabled()).map(HighPass::new);
-        let cutoff_low_pass =
-            config.cutoff_low_pass.filter(|c| c.is_enabled()).map(CutoffLowPass::new);
-        let normalization = config.normalization.filter(|c| c.is_enabled()).map(Normalization::new);
-        let echo = match config.echo.filter(|c| c.is_enabled()) {
-            Some(c) => Some(Echo::new(c)?),
-            None => None,
-        };
-        let low_pass = config.low_pass.filter(|c| c.is_enabled()).map(LowPass::new);
-        let channel_mix = config.channel_mix.filter(|c| c.is_enabled()).map(ChannelMix::new);
-        let rotation = config.rotation.filter(|c| c.is_enabled()).map(Rotation::new);
-        let distortion = config.distortion.filter(|c| c.is_enabled()).map(Distortion::new);
-        let vibrato = match config.vibrato.filter(|c| c.is_enabled()) {
-            Some(c) => Some(Vibrato::new(c)?),
-            None => None,
-        };
-        let tremolo = match config.tremolo.filter(|c| c.is_enabled()) {
-            Some(c) => Some(Tremolo::new(c)?),
-            None => None,
-        };
-        let timescale = match config.timescale.filter(|c| c.is_enabled()) {
-            Some(c) => Some(Timescale::new(c)?),
-            None => None,
-        };
-        let karaoke = config.karaoke.map(Karaoke::new);
-        let equalizer = Equalizer::new(config.equalizer);
-        let volume =
-            if config.volume != 1.0 { Some(FilterVolume::new(config.volume)?) } else { None };
-
         Ok(Self {
-            config,
-            high_pass,
-            cutoff_low_pass,
-            normalization,
-            echo,
-            low_pass,
-            channel_mix,
-            rotation,
-            distortion,
-            vibrato,
-            tremolo,
-            timescale,
-            karaoke,
-            equalizer,
-            volume,
+            high_pass: config.high_pass.filter(|c| c.is_enabled()).map(HighPass::new),
+            cutoff_low_pass: config
+                .cutoff_low_pass
+                .filter(|c| c.is_enabled())
+                .map(CutoffLowPass::new),
+            normalization: config.normalization.filter(|c| c.is_enabled()).map(Normalization::new),
+            echo: config.echo.filter(|c| c.is_enabled()).map(Echo::new).transpose()?,
+            low_pass: config.low_pass.filter(|c| c.is_enabled()).map(LowPass::new),
+            channel_mix: config.channel_mix.filter(|c| c.is_enabled()).map(ChannelMix::new),
+            rotation: config.rotation.filter(|c| c.is_enabled()).map(Rotation::new),
+            distortion: config.distortion.filter(|c| c.is_enabled()).map(Distortion::new),
+            vibrato: config.vibrato.filter(|c| c.is_enabled()).map(Vibrato::new).transpose()?,
+            tremolo: config.tremolo.filter(|c| c.is_enabled()).map(Tremolo::new).transpose()?,
+            timescale: config
+                .timescale
+                .filter(|c| c.is_enabled())
+                .map(Timescale::new)
+                .transpose()?,
+            karaoke: config.karaoke.map(Karaoke::new),
+            equalizer: Equalizer::new(config.equalizer),
+            volume: (config.volume != 1.0).then(|| FilterVolume::new(config.volume)).transpose()?,
             stereo_scratch: Vec::with_capacity(960 * CHANNELS * 2),
             pending: VecDeque::with_capacity(960 * CHANNELS * 4),
         })
@@ -124,16 +100,36 @@ impl KairoFilterChain {
         }
     }
 
-    fn emit_stereo(&mut self, stereo: &[f32], output: &mut Vec<f32>, channels: usize) -> usize {
-        if channels == CHANNELS {
-            output.extend_from_slice(stereo);
-            return stereo.len() / CHANNELS;
+    fn drain_to_output(
+        &mut self,
+        output: &mut Vec<f32>,
+        max_frames: usize,
+        channels: usize,
+    ) -> usize {
+        let take_frames = (self.pending.len() / CHANNELS).min(max_frames);
+        let take_samples = take_frames * CHANNELS;
+        if take_samples == 0 {
+            return 0;
         }
+        let mut block = std::mem::take(&mut self.stereo_scratch);
+        block.clear();
+        block.extend(self.pending.drain(..take_samples));
+        self.run_post_timescale(&mut block);
+        let frames = emit_stereo(&block, output, channels);
+        self.stereo_scratch = block;
+        frames
+    }
+}
+
+fn emit_stereo(stereo: &[f32], output: &mut Vec<f32>, channels: usize) -> usize {
+    if channels == CHANNELS {
+        output.extend_from_slice(stereo);
+    } else {
         for pair in stereo.as_chunks::<CHANNELS>().0 {
             output.push(0.5 * (pair[0] + pair[1]));
         }
-        stereo.len() / CHANNELS
     }
+    stereo.len() / CHANNELS
 }
 
 impl AudioFilter for KairoFilterChain {
@@ -144,17 +140,25 @@ impl AudioFilter for KairoFilterChain {
             return input.len().checked_div(channels).unwrap_or(0);
         }
 
-        self.stereo_scratch.clear();
-        if channels == CHANNELS {
-            self.stereo_scratch.extend_from_slice(input);
-        } else {
-            for &mono in input {
-                self.stereo_scratch.push(mono);
-                self.stereo_scratch.push(mono);
-            }
+        // Fast in-place path when stereo audio needs no timescale buffering.
+        if channels == CHANNELS && self.timescale.is_none() {
+            output.extend_from_slice(input);
+            self.run_pre_timescale(output);
+            self.run_post_timescale(output);
+            return output.len() / CHANNELS;
         }
 
         let mut stereo = std::mem::take(&mut self.stereo_scratch);
+        stereo.clear();
+        if channels == CHANNELS {
+            stereo.extend_from_slice(input);
+        } else {
+            for &mono in input {
+                stereo.push(mono);
+                stereo.push(mono);
+            }
+        }
+
         self.run_pre_timescale(&mut stereo);
 
         if let Some(mut timescale) = self.timescale.take() {
@@ -163,25 +167,13 @@ impl AudioFilter for KairoFilterChain {
                 pending.extend(chunk.iter().copied());
             });
             self.timescale = Some(timescale);
-            self.stereo_scratch = stereo;
-
-            let avail_frames = pending.len() / CHANNELS;
-            let take_frames = avail_frames.min(960);
-            let take_samples = take_frames * CHANNELS;
-            self.stereo_scratch.clear();
-            for _ in 0..take_samples {
-                self.stereo_scratch.push(pending.pop_front().unwrap_or(0.0));
-            }
             self.pending = pending;
-            let mut block = std::mem::take(&mut self.stereo_scratch);
-            self.run_post_timescale(&mut block);
-            let frames = self.emit_stereo(&block, output, channels);
-            self.stereo_scratch = block;
-            return frames;
+            self.stereo_scratch = stereo;
+            return self.drain_to_output(output, 960, channels);
         }
 
         self.run_post_timescale(&mut stereo);
-        let frames = self.emit_stereo(&stereo, output, channels);
+        let frames = emit_stereo(&stereo, output, channels);
         self.stereo_scratch = stereo;
         frames
     }
@@ -197,20 +189,7 @@ impl AudioFilter for KairoFilterChain {
         channels: usize,
     ) -> usize {
         output.clear();
-        let take_frames = (self.pending.len() / CHANNELS).min(max_frames);
-        let take_samples = take_frames * CHANNELS;
-        if take_samples == 0 {
-            return 0;
-        }
-        self.stereo_scratch.clear();
-        for _ in 0..take_samples {
-            self.stereo_scratch.push(self.pending.pop_front().unwrap_or(0.0));
-        }
-        let mut block = std::mem::take(&mut self.stereo_scratch);
-        self.run_post_timescale(&mut block);
-        let frames = self.emit_stereo(&block, output, channels);
-        self.stereo_scratch = block;
-        frames
+        self.drain_to_output(output, max_frames, channels)
     }
 
     fn reset(&mut self) {
@@ -224,9 +203,6 @@ impl AudioFilter for KairoFilterChain {
         }
         if let Some(f) = self.karaoke.as_mut() {
             f.reset();
-        }
-        if let Ok(rebuilt) = Self::new(self.config) {
-            *self = rebuilt;
         }
     }
 

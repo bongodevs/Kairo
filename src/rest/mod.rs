@@ -104,11 +104,9 @@ where
 }
 
 fn json_rejection(err: JsonRejection) -> Response {
-    let status = match err {
-        JsonRejection::BytesRejection(_) => StatusCode::BAD_REQUEST,
-        _ => StatusCode::BAD_REQUEST,
-    };
-    (status, err.body_text()).into_response()
+    let text = err.body_text();
+    tracing::warn!(error = %text, "invalid JSON request body");
+    (StatusCode::BAD_REQUEST, text).into_response()
 }
 
 pub(crate) struct ApiQuery<T>(pub(crate) T);
@@ -129,7 +127,9 @@ where
 }
 
 fn query_rejection(err: QueryRejection) -> Response {
-    (StatusCode::BAD_REQUEST, err.body_text()).into_response()
+    let text = err.body_text();
+    tracing::warn!(error = %text, "invalid query string");
+    (StatusCode::BAD_REQUEST, text).into_response()
 }
 
 pub(crate) async fn api_version_header(req: Request, next: Next) -> Response {

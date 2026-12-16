@@ -1,3 +1,4 @@
+pub(crate) mod events;
 pub(crate) mod filter_chain;
 pub(crate) mod filters;
 pub(crate) mod manager;

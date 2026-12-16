@@ -3,7 +3,9 @@ pub(crate) mod jiosaavn;
 use std::path::Path;
 
 use kairo_core::track::codec::TrackCodecs;
-use kairo_core::track::{Playlist, Track, TrackBuilder, TrackInfo, UNKNOWN_AUTHOR, UNKNOWN_TITLE};
+use kairo_core::track::{
+    Playlist, SourceData, Track, TrackBuilder, TrackInfo, UNKNOWN_AUTHOR, UNKNOWN_TITLE,
+};
 use kairo_core::{ExceptionSeverity, Millis, SourceReference};
 use songbird::input::codecs::{get_codec_registry, get_probe};
 use songbird::input::{File as SongbirdFile, HttpClient, HttpRequest, Input, LiveInput};
@@ -248,7 +250,12 @@ async fn probe_songbird_input(
                 isrc: None,
             };
             LoadOutcome::Track(
-                TrackBuilder::new(SourceReference::with_title(identifier, title), info).build(),
+                TrackBuilder::new(SourceReference::with_title(identifier, title), info)
+                    .source_data(SourceData::Probe {
+                        name: probe_name(identifier),
+                        parameters: None,
+                    })
+                    .build(),
             )
         }
         Err(err) => LoadOutcome::Error {
@@ -257,4 +264,13 @@ async fn probe_songbird_input(
             cause: err.to_string(),
         },
     }
+}
+
+fn probe_name(identifier: &str) -> String {
+    let clean = identifier.split(['?', '#']).next().unwrap_or(identifier);
+    Path::new(clean)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .filter(|ext| !ext.is_empty() && ext.len() <= 16)
+        .map_or_else(|| String::from("unknown"), str::to_ascii_lowercase)
 }

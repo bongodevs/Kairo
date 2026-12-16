@@ -1,3 +1,6 @@
+mod jiosaavn;
+mod playback;
+
 use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
@@ -21,16 +24,21 @@ use crate::players::filter_chain::KairoFilterChain;
 use crate::players::{FILTER_NAMES, FilterPolicy, FiltersUpdate};
 use crate::sources::jiosaavn::model::JioSaavnCodec;
 
-const TEST_PASS: &str = "secret-pass";
+pub(super) const TEST_PASS: &str = "secret-pass";
 
-async fn test_state() -> AppState {
+pub(super) async fn app_body_json(res: axum::response::Response) -> Value {
+    let bytes = axum::body::to_bytes(res.into_body(), 1024 * 64).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+pub(super) async fn test_state() -> AppState {
     let mut cfg = Config::defaults();
     cfg.lavalink.server.password = Some(String::from(TEST_PASS));
     cfg.lavalink.server.sources.local = true;
     AppState::from_config(&cfg).await.expect("test AppState")
 }
 
-async fn spawn_test_server(state: AppState) -> SocketAddr {
+pub(super) async fn spawn_test_server(state: AppState) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("local addr");
     let app = router(state);
@@ -311,7 +319,7 @@ async fn websocket_ready_and_session_resume() {
     assert_eq!(ready2["sessionId"], session_id);
 }
 
-async fn answer_discovery(socket: UdpSocket, ssrc: u32) {
+pub(super) async fn answer_discovery(socket: UdpSocket, ssrc: u32) -> UdpSocket {
     let mut packet = [0u8; 74];
     let (read, from) = socket.recv_from(&mut packet).await.unwrap();
     assert_eq!(read, 74);
@@ -321,6 +329,7 @@ async fn answer_discovery(socket: UdpSocket, ssrc: u32) {
     packet[8..8 + ip.len()].copy_from_slice(ip.as_bytes());
     packet[72..74].copy_from_slice(&from.port().to_be_bytes());
     socket.send_to(&packet, from).await.unwrap();
+    socket
 }
 
 async fn next_json(ws: &mut WebSocketStream<TcpStream>) -> Value {
@@ -376,6 +385,39 @@ async fn fake_songbird_gateway(listener: TcpListener, voice_port: u16) -> (Value
             _ => {}
         }
     }
+}
+
+pub(super) async fn connect_fake_voice(
+    client: &reqwest::Client,
+    addr: SocketAddr,
+    session_id: &str,
+    guild_id: &str,
+) -> (tokio::task::JoinHandle<(Value, u16)>, tokio::task::JoinHandle<UdpSocket>, Value) {
+    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let voice_port = udp.local_addr().unwrap().port();
+    let discovery = tokio::spawn(answer_discovery(udp, 0x1234_5678));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_port = listener.local_addr().unwrap().port();
+    let gateway = tokio::spawn(fake_songbird_gateway(listener, voice_port));
+
+    let patch_res = client
+        .patch(format!("http://{addr}/v4/sessions/{session_id}/players/{guild_id}"))
+        .header("Authorization", TEST_PASS)
+        .json(&json!({
+            "voice": {
+                "token": "voice-token",
+                "endpoint": format!("plaintext://127.0.0.1:{gw_port}"),
+                "sessionId": "voice-session",
+                "channelId": "456"
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(patch_res.status(), 200);
+    let body: Value = patch_res.json().await.unwrap();
+    (gateway, discovery, body)
 }
 
 #[tokio::test]
