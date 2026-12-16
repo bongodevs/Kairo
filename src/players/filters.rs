@@ -72,10 +72,6 @@ pub(crate) enum Omissible<T> {
 }
 
 impl<T> Omissible<T> {
-    pub(crate) const fn is_omitted(&self) -> bool {
-        matches!(self, Self::Omitted)
-    }
-
     pub(crate) const fn is_present(&self) -> bool {
         matches!(self, Self::Present(_))
     }
@@ -106,10 +102,10 @@ impl<T: Serialize> Serialize for Omissible<T> {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FiltersUpdate {
-    #[serde(default, skip_serializing_if = "Omissible::is_omitted")]
-    volume: Omissible<f32>,
-    #[serde(default, skip_serializing_if = "Omissible::is_omitted")]
-    equalizer: Omissible<Vec<Band>>,
+    #[serde(default, skip_serializing_if = "omitted_or_null")]
+    volume: Omissible<Option<f32>>,
+    #[serde(default, skip_serializing_if = "omitted_or_null")]
+    equalizer: Omissible<Option<Vec<Band>>>,
     #[serde(default, skip_serializing_if = "omitted_or_null")]
     karaoke: Omissible<Option<Karaoke>>,
     #[serde(default, skip_serializing_if = "omitted_or_null")]
@@ -126,7 +122,7 @@ pub(crate) struct FiltersUpdate {
     channel_mix: Omissible<Option<ChannelMix>>,
     #[serde(default, skip_serializing_if = "omitted_or_null")]
     low_pass: Omissible<Option<LowPass>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty_map")]
     plugin_filters: Map<String, Value>,
 }
 
@@ -152,10 +148,11 @@ impl FiltersUpdate {
             .and_then(|v| v.as_object().cloned())
             .ok_or_else(|| String::from("failed to serialize filters"))?;
         let filters = Filters {
-            volume: self.volume.into_option().unwrap_or(1.0),
+            volume: self.volume.into_option().flatten().unwrap_or(1.0),
             equalizer: EqualizerConfig::from_bands(
                 self.equalizer
                     .into_option()
+                    .flatten()
                     .unwrap_or_default()
                     .into_iter()
                     .map(|b| (b.band, b.gain)),
@@ -196,6 +193,13 @@ impl FiltersUpdate {
 
 fn omitted_or_null<T>(value: &Omissible<Option<T>>) -> bool {
     matches!(value, Omissible::Omitted | Omissible::Present(None))
+}
+
+fn null_as_empty_map<'de, D>(deserializer: D) -> Result<Map<String, Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<Map<String, Value>>::deserialize(deserializer).map(Option::unwrap_or_default)
 }
 
 fn parse_plugin<T: for<'de> Deserialize<'de>>(

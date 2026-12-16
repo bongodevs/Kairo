@@ -1,0 +1,173 @@
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, Weak};
+
+use async_trait::async_trait;
+use kairo_core::track::Track;
+use serde_json::json;
+use songbird::events::{Event, EventContext, EventHandler};
+use songbird::tracks::{PlayMode, TrackHandle};
+
+use super::GuildId;
+use super::player::GuildPlayer;
+use crate::tracks::encode_snapshot;
+use crate::utils::{locked, now_millis};
+
+pub(crate) struct TrackEndHandler {
+    pub(crate) player: Weak<GuildPlayer>,
+    pub(crate) generation: u64,
+    pub(crate) track: Track,
+    pub(crate) end_reason: Arc<Mutex<Option<&'static str>>>,
+}
+
+#[async_trait]
+impl EventHandler for TrackEndHandler {
+    async fn act(&self, ctx: &EventContext<'_>) -> Option<Event> {
+        let Some(player) = self.player.upgrade() else {
+            return Some(Event::Cancel);
+        };
+        let reason = locked(&self.end_reason).take().unwrap_or_else(|| match ctx {
+            EventContext::Track(tracks)
+                if tracks
+                    .first()
+                    .is_some_and(|(s, _)| matches!(s.playing, PlayMode::Errored(_))) =>
+            {
+                "loadFailed"
+            }
+            _ => "finished",
+        });
+
+        player.clear_generation(self.generation);
+
+        let snap = self.track.snapshot(self.track.initial_position());
+        if let Ok(wire_track) = encode_snapshot(&snap, player.codecs()) {
+            let msg = json!({
+                "op": "event",
+                "type": "TrackEndEvent",
+                "guildId": player.guild_id().to_string(),
+                "track": wire_track,
+                "reason": reason,
+            })
+            .to_string();
+            player.send_lifecycle(msg).await;
+        }
+        Some(Event::Cancel)
+    }
+}
+
+pub(crate) struct TrackErrorHandler {
+    pub(crate) player: Weak<GuildPlayer>,
+    pub(crate) track: Track,
+    pub(crate) end_reason: Arc<Mutex<Option<&'static str>>>,
+}
+
+#[async_trait]
+impl EventHandler for TrackErrorHandler {
+    async fn act(&self, ctx: &EventContext<'_>) -> Option<Event> {
+        let Some(player) = self.player.upgrade() else {
+            return Some(Event::Cancel);
+        };
+        *locked(&self.end_reason) = Some("loadFailed");
+        let message = match ctx {
+            EventContext::Track(tracks) => tracks
+                .first()
+                .and_then(|(s, _)| match &s.playing {
+                    PlayMode::Errored(err) => Some(format!("{err:?}")),
+                    _ => None,
+                })
+                .unwrap_or_else(|| String::from("track playback failed")),
+            _ => String::from("track playback failed"),
+        };
+        let snap = self.track.snapshot(self.track.initial_position());
+        if let Ok(wire_track) = encode_snapshot(&snap, player.codecs()) {
+            let payload = json!({
+                "op": "event",
+                "type": "TrackExceptionEvent",
+                "guildId": player.guild_id().to_string(),
+                "track": wire_track,
+                "exception": {
+                    "message": message,
+                    "severity": "common",
+                    "cause": message,
+                },
+            })
+            .to_string();
+            player.send_lifecycle(payload).await;
+        }
+        None
+    }
+}
+
+pub(crate) struct EndTimeWatchHandler {
+    pub(crate) end_ms: u64,
+    pub(crate) end_reason: Arc<Mutex<Option<&'static str>>>,
+    pub(crate) handle: TrackHandle,
+}
+
+#[async_trait]
+impl EventHandler for EndTimeWatchHandler {
+    async fn act(&self, ctx: &EventContext<'_>) -> Option<Event> {
+        if let EventContext::Track(tracks) = ctx
+            && let Some((state, _)) = tracks.first()
+            && u64::try_from(state.position.as_millis()).unwrap_or(0) >= self.end_ms
+        {
+            *locked(&self.end_reason) = Some("finished");
+            let _ = self.handle.stop();
+            return Some(Event::Cancel);
+        }
+        None
+    }
+}
+
+pub(crate) struct DriverDisconnectHandler {
+    pub(crate) player: Weak<GuildPlayer>,
+}
+
+#[async_trait]
+impl EventHandler for DriverDisconnectHandler {
+    async fn act(&self, ctx: &EventContext<'_>) -> Option<Event> {
+        let Some(player) = self.player.upgrade() else {
+            return Some(Event::Cancel);
+        };
+        player.mark_disconnected();
+        if let EventContext::DriverDisconnect(data) = ctx {
+            let (code, reason, by_remote) = match &data.reason {
+                Some(songbird::events::context_data::DisconnectReason::WsClosed(Some(code))) => {
+                    (*code as u16, format!("{code:?}"), true)
+                }
+                Some(other) => (1000, format!("{other:?}"), false),
+                None => (1000, String::from("disconnected"), false),
+            };
+            let msg = json!({
+                "op": "event",
+                "type": "WebSocketClosedEvent",
+                "guildId": player.guild_id().to_string(),
+                "code": code,
+                "reason": reason,
+                "byRemote": by_remote,
+            })
+            .to_string();
+            player.send_lifecycle(msg).await;
+        }
+        player.connected.store(false, Ordering::Release);
+        None
+    }
+}
+
+pub(crate) fn encode_player_update(
+    guild_id: GuildId,
+    position: u64,
+    connected: bool,
+    ping: i64,
+) -> Option<String> {
+    serde_json::to_string(&json!({
+        "op": "playerUpdate",
+        "guildId": guild_id.to_string(),
+        "state": {
+            "time": now_millis(),
+            "position": position,
+            "connected": connected,
+            "ping": ping,
+        }
+    }))
+    .ok()
+}

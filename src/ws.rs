@@ -144,7 +144,7 @@ async fn run_socket(
     let update_period = state.player_update_interval;
     let mut update_tick = interval_at(Instant::now() + update_period, update_period);
 
-    loop {
+    'socket: loop {
         tokio::select! {
             _ = cancel_rx.changed() => {
                 let reason = cancel_rx.borrow().clone().unwrap_or_default();
@@ -152,17 +152,17 @@ async fn run_socket(
                     code: 1000,
                     reason: Utf8Bytes::from(reason),
                 }))).await;
-                break;
+                break 'socket;
             }
             Some(msg) = rx.recv() => {
                 if socket.send(Message::Text(Utf8Bytes::from(msg))).await.is_err() {
-                    break;
+                    break 'socket;
                 }
             }
             _ = updates.notified() => {
                 for msg in updates.drain() {
                     if socket.send(Message::Text(Utf8Bytes::from(msg))).await.is_err() {
-                        break;
+                        break 'socket;
                     }
                 }
             }
@@ -170,7 +170,7 @@ async fn run_socket(
                 if let Some(msg) = stats::stats_ws_message(&state)
                     && socket.send(Message::Text(Utf8Bytes::from(msg))).await.is_err()
                 {
-                    break;
+                    break 'socket;
                 }
             }
             _ = update_tick.tick() => {
@@ -180,7 +180,7 @@ async fn run_socket(
                             && let Some(msg) = player.update_message().await
                             && socket.send(Message::Text(Utf8Bytes::from(msg))).await.is_err()
                         {
-                            break;
+                            break 'socket;
                         }
                     }
                 }
@@ -189,10 +189,10 @@ async fn run_socket(
                 match inbound {
                     Some(Ok(Message::Ping(data))) => {
                         if socket.send(Message::Pong(data)).await.is_err() {
-                            break;
+                            break 'socket;
                         }
                     }
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break 'socket,
                     Some(Ok(_)) => {}
                 }
             }

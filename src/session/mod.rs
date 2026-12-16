@@ -219,10 +219,7 @@ impl SessionStore {
     fn recount(&self, session_id: &str) {
         let mut sessions = locked(&self.inner);
         if let Some(session) = sessions.open.get_mut(session_id) {
-            let list = session.registry.list();
-            session.players = u32::try_from(list.len()).unwrap_or(u32::MAX);
-            session.playing_players =
-                u32::try_from(list.iter().filter(|p| p.is_playing()).count()).unwrap_or(u32::MAX);
+            (session.players, session.playing_players) = session.registry.counts();
         }
     }
 

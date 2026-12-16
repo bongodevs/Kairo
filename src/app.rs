@@ -9,12 +9,13 @@ use axum::http::StatusCode;
 use axum::middleware;
 use axum::routing::{get, patch, post};
 use kairo_core::track::codec::TrackCodecs;
-use songbird::driver::Bitrate;
+use songbird::driver::{Bitrate, Scheduler};
 use tokio::net::TcpListener;
 
 use crate::config::{Config, RequestLoggingConfig, resolve_providers};
 use crate::error::error_middleware;
 use crate::players::FilterPolicy;
+use crate::players::player::build_scheduler;
 use crate::rest::{api_version_header, auth_middleware, players, request_log_middleware, routes};
 use crate::route_planner::RoutePlanner;
 use crate::session::SessionStore;
@@ -38,6 +39,7 @@ pub(crate) struct AppState {
     pub(crate) player_update_interval: Duration,
     pub(crate) voice_connect_timeout: Duration,
     pub(crate) sessions: Arc<SessionStore>,
+    pub(crate) scheduler: Scheduler,
     pub(crate) route_planner: Option<Arc<RoutePlanner>>,
     pub(crate) metrics_endpoint: Option<String>,
     pub(crate) search_metrics: Arc<SearchMetrics>,
@@ -95,6 +97,7 @@ impl AppState {
             ),
             voice_connect_timeout: config.lavalink.server.voice_connect_timeout(),
             sessions: Arc::new(SessionStore::new(config.lavalink.server.session_timeout)),
+            scheduler: build_scheduler(),
             route_planner,
             metrics_endpoint,
             search_metrics: Arc::new(SearchMetrics::default()),

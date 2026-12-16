@@ -45,6 +45,11 @@ impl JioSaavnSource {
             return None;
         }
         let secret_key = cfg.secret_key.as_deref().and_then(|raw| raw.as_bytes().try_into().ok());
+        tracing::info!(
+            direct_decrypt = secret_key.is_some(),
+            mirror = cfg.mirror,
+            "jiosaavn source ready"
+        );
         let client = reqwest::Client::builder().timeout(timeout).build().unwrap_or_default();
         Some(Self {
             client,

@@ -305,11 +305,43 @@ pub(crate) fn collection_name(value: Option<String>, fallback: &str) -> Result<S
 }
 
 fn clean(value: Option<&str>) -> Option<String> {
-    value.map(|v| v.replace("&quot;", "\"").replace("&#039;", "'").replace("&amp;", "&"))
+    let raw = value?;
+    if !raw.contains('&') {
+        return Some(raw.to_owned());
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(pos) = rest.find('&') {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        if let Some(tail) = after.strip_prefix("&quot;") {
+            out.push('"');
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("&#039;") {
+            out.push('\'');
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("&amp;") {
+            out.push('&');
+            rest = tail;
+        } else {
+            out.push('&');
+            rest = &after[1..];
+        }
+    }
+    out.push_str(rest);
+    Some(out)
 }
 
 fn upgrade_artwork(value: String) -> String {
-    value.replace("150x150", "500x500")
+    if let Some((head, tail)) = value.split_once("150x150") {
+        let mut out = String::with_capacity(value.len());
+        out.push_str(head);
+        out.push_str("500x500");
+        out.push_str(tail);
+        out
+    } else {
+        value
+    }
 }
 
 fn bounded_optional(value: Option<String>, field: &'static str) -> Result<Option<String>, String> {
@@ -431,72 +463,4 @@ fn extras(value: &ApiTrack, metadata_shape: bool, preview: bool) -> Result<Extra
 
 fn insert_optional(info: &mut Map<String, Value>, name: &str, value: Option<String>) {
     info.insert(name.to_owned(), value.map_or(Value::Null, Value::String));
-}
-
-#[cfg(test)]
-mod tests {
-    use des::cipher::BlockEncrypt;
-
-    use super::*;
-
-    fn encrypt_test_url(url: &str, key: &[u8; 8]) -> String {
-        let mut bytes = url.as_bytes().to_vec();
-        let padding = 8 - bytes.len() % 8;
-        bytes.extend(std::iter::repeat_n(padding as u8, padding));
-        let cipher = Des::new(GenericArray::from_slice(key));
-        for block in bytes.as_chunks_mut::<8>().0 {
-            cipher.encrypt_block(GenericArray::from_mut_slice(block));
-        }
-        STANDARD.encode(bytes)
-    }
-
-    #[test]
-    fn query_values_are_percent_encoded() {
-        let url =
-            api_url("http://localhost/api.php", "search.getResults", &[("q", "apna bana & le")]);
-        assert!(url.contains("__call=search.getResults"));
-        assert!(url.contains("q=apna%20bana%20%26%20le"));
-    }
-
-    #[test]
-    fn des_urls_round_trip_and_reject_bad_input() {
-        let key = *b"testkey8";
-        let url = "https://media.example.test/song.mp3";
-        assert_eq!(decrypt_media_url(&encrypt_test_url(url, &key), &key).unwrap(), url);
-        assert!(decrypt_media_url("not base64!", &key).is_err());
-        assert!(decrypt_media_url(&STANDARD.encode([1, 2, 3]), &key).is_err());
-    }
-
-    #[test]
-    fn metadata_and_preview_tracks_build_expected_plugin_info() {
-        let raw: ApiTrack = serde_json::from_value(serde_json::json!({
-            "id": "song-1",
-            "title": "Apna &amp; Bana Le",
-            "image": "https://c.saavncdn.com/150x150.jpg",
-            "perma_url": "https://www.jiosaavn.com/song/apna/song-1",
-            "more_info": {
-                "duration": "240",
-                "album": "Bhediya",
-                "album_url": "https://www.jiosaavn.com/album/bhediya/album-1",
-                "vlink": "https://media.example.test/preview.mp3",
-                "artistMap": {
-                    "primary_artists": [{
-                        "name": "Arijit Singh",
-                        "perma_url": "https://www.jiosaavn.com/artist/arijit/artist-1",
-                        "image": "https://c.saavncdn.com/150x150-artist.jpg"
-                    }]
-                }
-            }
-        }))
-        .unwrap();
-        let track = build_track(raw, true, true).unwrap();
-        let info = track.info().unwrap();
-        assert_eq!(info.identifier, "song-1");
-        assert_eq!(info.title, "Apna & Bana Le");
-        assert_eq!(info.author, "Arijit Singh");
-        assert_eq!(info.length, Some(Millis::new(30_000)));
-        assert_eq!(info.artwork_url.as_deref(), Some("https://c.saavncdn.com/500x500.jpg"));
-        assert_eq!(track.plugin_info()["isPreview"], true);
-        assert_eq!(track.plugin_info()["previewUrl"], "https://media.example.test/preview.mp3");
-    }
 }

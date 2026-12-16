@@ -28,6 +28,14 @@ impl PlayerRegistry {
         locked(&self.entries).values().cloned().collect()
     }
 
+    pub(crate) fn counts(&self) -> (u32, u32) {
+        let entries = locked(&self.entries);
+        let total = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+        let playing =
+            u32::try_from(entries.values().filter(|p| p.is_playing()).count()).unwrap_or(u32::MAX);
+        (total, playing)
+    }
+
     pub(crate) fn remove(&self, guild_id: GuildId) -> Option<Arc<GuildPlayer>> {
         locked(&self.entries).remove(&guild_id)
     }
