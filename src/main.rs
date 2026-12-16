@@ -1,8 +1,11 @@
+#![forbid(unsafe_code)]
+
 use std::io;
 use std::path::Path;
 
 use anyhow::Context;
 use kairo::config::{Config, ConfigError};
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();

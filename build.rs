@@ -13,8 +13,8 @@ fn main() {
         built.and_then(|duration| i64::try_from(duration.as_millis()).ok()).unwrap_or(-1);
     let build_time =
         built.map_or_else(|| "unknown".into(), |duration| utc_timestamp(duration.as_secs()));
-    let player_version = locked_version("player").unwrap_or_else(|| "unknown".into());
-    let voice_version = locked_version("voice").unwrap_or_else(|| "unknown".into());
+    let player_version = locked_version("kairo-audio").unwrap_or_else(|| "unknown".into());
+    let voice_version = locked_version("songbird").unwrap_or_else(|| "unknown".into());
     let rustc_version = command("rustc", &["--version"]).unwrap_or_else(|| "unknown".into());
 
     println!("cargo:rustc-env=KAIRO_GIT_BRANCH={branch}");

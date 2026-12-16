@@ -1,0 +1,209 @@
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use tokio::sync::{mpsc, watch};
+use tokio::time::{Instant, interval_at};
+
+use crate::app::AppState;
+use crate::rest::authorize_secret;
+use crate::session::{SessionSink, SessionStore, UpdateQueue};
+use crate::stats;
+
+const SESSION_ID_LEN: usize = 16;
+const ACCEPT_BELOW: u8 = 36 * 7;
+const MAX_ID_ATTEMPTS: u32 = 128;
+const OUTBOUND_EVENTS: usize = 64;
+const STATS_INTERVAL: Duration = Duration::from_secs(60);
+
+const SESSION_ID_ALPHABET: [u8; 36] = {
+    let mut pool = [0u8; 36];
+    let mut i = 0;
+    while i < 26 {
+        pool[i] = b'a' + i as u8;
+        i += 1;
+    }
+    while i < 36 {
+        pool[i] = b'0' + (i - 26) as u8;
+        i += 1;
+    }
+    pool
+};
+
+fn header<'h>(headers: &'h HeaderMap, name: &'static str) -> Option<&'h str> {
+    headers.get(HeaderName::from_static(name)).and_then(|v| v.to_str().ok())
+}
+
+fn parse_user_id(raw: Option<&str>) -> Option<u64> {
+    let parsed = raw?.parse::<i64>().ok()?;
+    u64::try_from(parsed).ok().filter(|&id| id != 0)
+}
+
+fn generate_session_id() -> Option<String> {
+    let mut id = String::with_capacity(SESSION_ID_LEN);
+    let mut buf = [0u8; 16];
+    while id.len() < SESSION_ID_LEN {
+        getrandom::fill(&mut buf).ok()?;
+        for &byte in &buf {
+            if byte < ACCEPT_BELOW {
+                id.push(SESSION_ID_ALPHABET[usize::from(byte % 36)] as char);
+                if id.len() == SESSION_ID_LEN {
+                    break;
+                }
+            }
+        }
+    }
+    Some(id)
+}
+
+fn reserve_unique_id(store: &SessionStore, user_id: u64) -> Option<String> {
+    for _ in 0..MAX_ID_ATTEMPTS {
+        let candidate = generate_session_id()?;
+        if store.reserve_for(&candidate, user_id) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+pub(crate) async fn websocket(
+    State(state): State<AppState>,
+    ConnectInfo(remote): ConnectInfo<SocketAddr>,
+    ws: WebSocketUpgrade,
+    headers: HeaderMap,
+) -> Response {
+    if !authorize_secret(header(&headers, "authorization"), state.password()) {
+        tracing::warn!(remote = %remote.ip(), "websocket authorization failed");
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(user_id) = parse_user_id(header(&headers, "user-id")) else {
+        tracing::warn!(remote = %remote.ip(), "websocket missing or invalid User-Id");
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+
+    let client_name = header(&headers, "client-name").map(str::to_owned);
+    let (session_id, resumed) = match header(&headers, "session-id") {
+        Some(id) if state.sessions.begin_resume(id) => (id.to_owned(), true),
+        _ => match reserve_unique_id(&state.sessions, user_id) {
+            Some(id) => (id, false),
+            None => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        },
+    };
+
+    tracing::info!(
+        session_id = %session_id,
+        user_id,
+        resumed,
+        client_name = client_name.as_deref().unwrap_or("unknown"),
+        "websocket session connected"
+    );
+
+    let (tx, rx) = mpsc::channel(OUTBOUND_EVENTS);
+    let updates = Arc::new(UpdateQueue::default());
+    let (cancel_tx, cancel_rx) = watch::channel(None);
+    let sink = SessionSink { messages: tx, updates: Arc::clone(&updates), cancel: cancel_tx };
+    if !state.sessions.attach_sink(&session_id, sink) {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+
+    let mut response = ws.on_upgrade(move |socket| {
+        run_socket(socket, state, session_id, resumed, rx, updates, cancel_rx)
+    });
+    if let Ok(value) = HeaderValue::from_str(if resumed { "true" } else { "false" }) {
+        response.headers_mut().insert(HeaderName::from_static("session-resumed"), value);
+    }
+    response
+}
+
+async fn run_socket(
+    mut socket: WebSocket,
+    state: AppState,
+    session_id: String,
+    resumed: bool,
+    mut rx: mpsc::Receiver<String>,
+    updates: Arc<UpdateQueue>,
+    mut cancel_rx: watch::Receiver<Option<String>>,
+) {
+    let ready = Utf8Bytes::from(format!(
+        "{{\"op\":\"ready\",\"resumed\":{resumed},\"sessionId\":\"{session_id}\"}}"
+    ));
+    if socket.send(Message::Text(ready)).await.is_err() {
+        cleanup_session(&state, &session_id).await;
+        return;
+    }
+
+    if let Some(stats_msg) = stats::stats_ws_message(&state) {
+        let _ = socket.send(Message::Text(Utf8Bytes::from(stats_msg))).await;
+    }
+
+    let mut stats_tick = interval_at(Instant::now() + STATS_INTERVAL, STATS_INTERVAL);
+    let update_period = state.player_update_interval;
+    let mut update_tick = interval_at(Instant::now() + update_period, update_period);
+
+    loop {
+        tokio::select! {
+            _ = cancel_rx.changed() => {
+                let reason = cancel_rx.borrow().clone().unwrap_or_default();
+                let _ = socket.send(Message::Close(Some(CloseFrame {
+                    code: 1000,
+                    reason: Utf8Bytes::from(reason),
+                }))).await;
+                break;
+            }
+            Some(msg) = rx.recv() => {
+                if socket.send(Message::Text(Utf8Bytes::from(msg))).await.is_err() {
+                    break;
+                }
+            }
+            _ = updates.notified() => {
+                for msg in updates.drain() {
+                    if socket.send(Message::Text(Utf8Bytes::from(msg))).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            _ = stats_tick.tick() => {
+                if let Some(msg) = stats::stats_ws_message(&state)
+                    && socket.send(Message::Text(Utf8Bytes::from(msg))).await.is_err()
+                {
+                    break;
+                }
+            }
+            _ = update_tick.tick() => {
+                if let Some(players) = state.sessions.list_players(&session_id) {
+                    for player in players {
+                        if player.has_active_track()
+                            && let Some(msg) = player.update_message().await
+                            && socket.send(Message::Text(Utf8Bytes::from(msg))).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+            inbound = socket.recv() => {
+                match inbound {
+                    Some(Ok(Message::Ping(data))) => {
+                        if socket.send(Message::Pong(data)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(_)) => {}
+                }
+            }
+        }
+    }
+
+    cleanup_session(&state, &session_id).await;
+}
+
+async fn cleanup_session(state: &AppState, session_id: &str) {
+    if let Some(closed) = state.sessions.close_or_pause(session_id) {
+        closed.shutdown().await;
+    }
+}

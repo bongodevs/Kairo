@@ -33,28 +33,17 @@ sessionTimeout = 60
 [lavalink.server.sources]
 http = true
 local = false
+jiosaavn = true
 
 [sources]
-providers = [] # ordered mirror templates, e.g. "youtube:ytsearch:%QUERY%"
+providers = [] # ordered mirror templates, e.g. "jiosaavn:jssearch:%QUERY%"
 
-# Every installed plugin lives here as `<name>.kai`; staging goes to `<directory>/.run`.
-[plugins]
-directory = "plugins"
-
-# The bundled providers live in the separate `kairo-sources-plugin` repository, checked out at
-# `crates/kairo-sources-plugin`. Build it and copy the artifact, then uncomment this block:
-#   cargo build --manifest-path crates/kairo-sources-plugin/Cargo.toml
-# `repo` and `tag` make the host install the release asset at startup.
-# [[plugin]]
-# name = "sources"
-# repo = "bongodevs/kairo-sources-plugin"
-# tag = "0.0.1-beta"
-#
-# [plugin.config.jiosaavn]
-# enabled = true
-# secretKey = "your-own-eight-byte-key"
-# artistTopTracks = 20
-# mirror = true
+# Direct JioSaavn source configuration (set `secretKey` for direct full-track DES decryption).
+[sources.jiosaavn]
+enabled = true
+# secretKey = "12345678"
+artistTopTracks = 20
+mirror = true
 
 # Outbound proxy for the generic HTTP source. A blank `proxyHost` disables it.
 # [lavalink.server.httpConfig]

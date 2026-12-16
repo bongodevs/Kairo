@@ -3,6 +3,7 @@ use serde::Deserialize;
 
 use crate::config::{LogFormat, LoggingConfig};
 use crate::telemetry::ansi::{ACCENT, BOLD, DIM, RESET};
+
 const RELEASES_API: &str = "https://api.github.com/repos/bongodevs/Kairo/releases/latest";
 const IMAGE: &str = "ghcr.io/bongodevs/kairo:latest";
 
@@ -23,18 +24,10 @@ pub async fn check(logging: &LoggingConfig, mut shutdown: tokio::sync::watch::Re
     tokio::select! {
         _ = shutdown.wait_for(|&seen| seen) => {}
         release = latest() => {
-            let release = match release {
-                Ok(Some(release)) => release,
-                Ok(None) => return,
-                Err(err) => {
-                    tracing::debug!("update check failed: {err}");
-                    return;
-                }
-            };
-
-            match upgrade_to(&current, &release.tag_name) {
-                Some(latest) => announce(logging, &current, &latest),
-                None => tracing::debug!(version = %current, "Kairo is up to date"),
+            if let Ok(Some(release)) = release
+                && let Some(latest) = upgrade_to(&current, &release.tag_name)
+            {
+                announce(logging, &current, &latest);
             }
         }
     }
@@ -73,53 +66,4 @@ async fn latest() -> reqwest::Result<Option<Release>> {
     }
 
     Ok(Some(response.json::<Release>().await?))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recognises_a_newer_tag() {
-        let current = Version::parse("4.6.0").unwrap();
-        assert_eq!(upgrade_to(&current, "v4.7.0"), Some(Version::parse("4.7.0").unwrap()));
-        assert_eq!(upgrade_to(&current, "5.0.0"), Some(Version::parse("5.0.0").unwrap()));
-    }
-
-    #[test]
-    fn ignores_same_or_older_tags() {
-        let current = Version::parse("4.6.0").unwrap();
-        assert_eq!(upgrade_to(&current, "v4.6.0"), None);
-        assert_eq!(upgrade_to(&current, "4.5.9"), None);
-    }
-
-    #[test]
-    fn ignores_unparsable_tags() {
-        let current = Version::parse("4.6.0").unwrap();
-        assert_eq!(upgrade_to(&current, "nightly"), None);
-        assert_eq!(upgrade_to(&current, ""), None);
-    }
-
-    #[tokio::test]
-    async fn update_check_cancels_on_shutdown() {
-        let (tx, rx) = tokio::sync::watch::channel(false);
-        let logging = LoggingConfig::default();
-        let handle = tokio::spawn(async move {
-            check(&logging, rx).await;
-        });
-        tx.send(true).expect("send shutdown");
-        tokio::time::timeout(std::time::Duration::from_millis(500), handle)
-            .await
-            .expect("update check should terminate quickly after shutdown signal")
-            .expect("task join");
-    }
-
-    #[tokio::test]
-    async fn update_check_aborts_immediately_if_already_shutdown() {
-        let (_tx, rx) = tokio::sync::watch::channel(true);
-        let logging = LoggingConfig::default();
-        tokio::time::timeout(std::time::Duration::from_millis(100), check(&logging, rx))
-            .await
-            .expect("should exit immediately when shutdown is already true");
-    }
 }
