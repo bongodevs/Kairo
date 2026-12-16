@@ -11,16 +11,14 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
-use kairo_audio::decode::PcmBlock;
-use kairo_audio::filters::{
+use kairo_filter::filters::{
     ChannelMix, ChannelMixConfig, CutoffLowPass, Distortion, DistortionConfig, Echo, EchoConfig,
     Equalizer, EqualizerConfig, FilterVolume, Filters, HighPass, Karaoke, KaraokeConfig, LowPass,
     LowPassConfig, Normalization, NormalizationConfig, PassConfig, Rotation, RotationConfig,
     Tremolo, TremoloConfig, Vibrato, VibratoConfig,
 };
-use kairo_audio::opus::{CHANNELS, FRAME_SAMPLES, OpusEncoderConfig, OpusFrameEncoder};
-use kairo_audio::pcm::{OUTPUT_FORMAT, PcmNormalizer, ResamplingQuality};
-use kairo_core::{AudioFormat, Millis};
+use kairo_filter::{CHANNELS, FRAME_SAMPLES, KairoFilterChain};
+use songbird::driver::AudioFilter;
 use tokio::net::TcpListener;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -144,40 +142,7 @@ fn test_stage_breakdown_cost() {
     }
     let decode_us = t0.elapsed().as_nanos() as f64 / ITERS as f64 / 1_000.0;
 
-    // 2. Resampler: Rubato 44.1 kHz -> 48.0 kHz
-    let mut normalizer = PcmNormalizer::new(ResamplingQuality::Low);
-    let in_format = AudioFormat { sample_rate: 44_100, channels: 2 };
-    let in_samples = vec![0.3_f32; 882 * 2]; // 20 ms at 44.1 kHz
-    for _ in 0..WARMUP {
-        normalizer
-            .process(
-                PcmBlock {
-                    samples: &in_samples,
-                    format: in_format,
-                    frames: 882,
-                    position: Millis::default(),
-                },
-                |_| {},
-            )
-            .unwrap();
-    }
-    let t0 = Instant::now();
-    for _ in 0..ITERS {
-        normalizer
-            .process(
-                PcmBlock {
-                    samples: &in_samples,
-                    format: in_format,
-                    frames: 882,
-                    position: Millis::default(),
-                },
-                |_| {},
-            )
-            .unwrap();
-    }
-    let resample_us = t0.elapsed().as_nanos() as f64 / ITERS as f64 / 1_000.0;
-
-    // 3. Filters individually
+    // 2. Filters individually
     let volume = FilterVolume::new(0.8).unwrap();
     let t0 = Instant::now();
     for _ in 0..ITERS {
@@ -289,48 +254,19 @@ fn test_stage_breakdown_cost() {
         + filter_norm_us
         + filter_echo_us;
 
-    // 4. Opus Encode (48 kHz stereo, 128 kbps, complexity 10)
-    let mut encoder = OpusFrameEncoder::new(OpusEncoderConfig {
-        bitrate_bps: 128_000,
-        complexity: 10,
-        ..OpusEncoderConfig::default()
-    })
-    .unwrap();
-    let mut packet_buf = vec![0u8; 1275];
+    // 3. Full KairoFilterChain
+    let mut chain = KairoFilterChain::new(create_full_filter_chain()).unwrap();
+    let mut chain_out = Vec::with_capacity(pcm.len());
     for _ in 0..WARMUP {
-        encoder
-            .process(
-                PcmBlock {
-                    samples: &pcm,
-                    format: OUTPUT_FORMAT,
-                    frames: FRAME_SAMPLES,
-                    position: Millis::default(),
-                },
-                |f| {
-                    packet_buf[..f.packet.len()].copy_from_slice(f.packet);
-                },
-            )
-            .unwrap();
+        let _ = chain.process(&pcm, &mut chain_out, CHANNELS);
     }
     let t0 = Instant::now();
     for _ in 0..ITERS {
-        encoder
-            .process(
-                PcmBlock {
-                    samples: &pcm,
-                    format: OUTPUT_FORMAT,
-                    frames: FRAME_SAMPLES,
-                    position: Millis::default(),
-                },
-                |f| {
-                    packet_buf[..f.packet.len()].copy_from_slice(f.packet);
-                },
-            )
-            .unwrap();
+        let _ = chain.process(&pcm, &mut chain_out, CHANNELS);
     }
-    let opus_encode_us = t0.elapsed().as_nanos() as f64 / ITERS as f64 / 1_000.0;
+    let chain_us = t0.elapsed().as_nanos() as f64 / ITERS as f64 / 1_000.0;
 
-    // 5. UDP Socket Send to loopback
+    // 4. UDP Socket Send to loopback
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let (tx_sock, _rx_sock, target_addr) = rt.block_on(async {
         let tx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -346,25 +282,19 @@ fn test_stage_breakdown_cost() {
     }
     let udp_send_us = t0.elapsed().as_nanos() as f64 / ITERS as f64 / 1_000.0;
 
-    let total_us = decode_us + resample_us + filter_sum_us + opus_encode_us + udp_send_us;
+    let total_us = decode_us + filter_sum_us + chain_us + udp_send_us;
 
     println!("\n{:<30} {:>12} {:>10}", "Pipeline Stage", "Time (µs)", "Share (%)");
     println!("{:-<54}", "");
     println!(
         "{:<30} {:>12.2} {:>9.1}%",
-        "1. Native Decode / Unpack",
+        "1. PCM Unpack",
         decode_us,
         (decode_us / total_us) * 100.0
     );
     println!(
         "{:<30} {:>12.2} {:>9.1}%",
-        "2. Resample (44.1k -> 48k)",
-        resample_us,
-        (resample_us / total_us) * 100.0
-    );
-    println!(
-        "{:<30} {:>12.2} {:>9.1}%",
-        "3. Audio Filter Chain (14)",
+        "2. Audio Filter Chain (14)",
         filter_sum_us,
         (filter_sum_us / total_us) * 100.0
     );
@@ -435,23 +365,19 @@ fn test_stage_breakdown_cost() {
     );
     println!(
         "{:<30} {:>12.2} {:>9.1}%",
-        "4. Opus Encode (128k c=10)",
-        opus_encode_us,
-        (opus_encode_us / total_us) * 100.0
+        "3. Full KairoFilterChain",
+        chain_us,
+        (chain_us / total_us) * 100.0
     );
     println!(
         "{:<30} {:>12.2} {:>9.1}%",
-        "5. UDP Socket Send",
+        "4. UDP Socket Send",
         udp_send_us,
         (udp_send_us / total_us) * 100.0
     );
     println!("{:-<54}", "");
     println!("{:<30} {:>12.2} {:>9.1}%", "Total Per-Frame Cost", total_us, 100.0);
     println!("Frame Budget (20 ms):          20000.00 µs (Headroom: {:.1}x)", 20_000.0 / total_us);
-    println!(
-        "Dominant Stage:                Opus encoding dominates ({:.1}% of frame compute)",
-        (opus_encode_us / total_us) * 100.0
-    );
     println!("================================================================================");
 }
 
@@ -497,25 +423,13 @@ async fn run_load_step(profile: ChainProfile, players: usize, duration: Duration
         let total_late = Arc::clone(&total_late);
         let lateness_samples = Arc::clone(&lateness_samples);
 
-        let mut encoder_opt = match profile {
+        let mut filter_opt = match profile {
             ChainProfile::OpusPassthrough => None,
             ChainProfile::VolumeEqualizer => {
-                let mut enc = OpusFrameEncoder::new(OpusEncoderConfig {
-                    complexity: 0,
-                    ..OpusEncoderConfig::default()
-                })
-                .expect("encoder");
-                enc.set_filters(create_volume_eq_filters()).expect("filters");
-                Some(enc)
+                Some(KairoFilterChain::new(create_volume_eq_filters()).expect("filters"))
             }
             ChainProfile::FullChain => {
-                let mut enc = OpusFrameEncoder::new(OpusEncoderConfig {
-                    complexity: 0,
-                    ..OpusEncoderConfig::default()
-                })
-                .expect("encoder");
-                enc.set_filters(create_full_filter_chain()).expect("filters");
-                Some(enc)
+                Some(KairoFilterChain::new(create_full_filter_chain()).expect("filters"))
             }
         };
 
@@ -526,6 +440,7 @@ async fn run_load_step(profile: ChainProfile, players: usize, duration: Duration
             let player_start = Instant::now();
             let mut frame_idx: u64 = 0;
             let end_time = player_start + duration;
+            let mut out = Vec::with_capacity(pcm.len());
 
             while Instant::now() < end_time {
                 let scheduled_deadline = player_start + Duration::from_millis(frame_idx * 20);
@@ -545,16 +460,8 @@ async fn run_load_step(profile: ChainProfile, players: usize, duration: Duration
                     }
                 }
 
-                if let Some(encoder) = &mut encoder_opt {
-                    let _ = encoder.process(
-                        PcmBlock {
-                            samples: &pcm,
-                            format: OUTPUT_FORMAT,
-                            frames: FRAME_SAMPLES,
-                            position: Millis::default(),
-                        },
-                        |_| {},
-                    );
+                if let Some(chain) = &mut filter_opt {
+                    let _ = chain.process(&pcm, &mut out, CHANNELS);
                 }
 
                 total_sent.fetch_add(1, Ordering::Relaxed);

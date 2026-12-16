@@ -15,7 +15,7 @@ use crate::stats::CountingLayer;
 const TIME_FORMAT: &str = "%H:%M:%S";
 const LOG_FILE_NAME: &str = "kairo.log";
 
-const APP_TARGETS: &[&str] = &["kairo", "kairo_core", "kairo_audio", "songbird"];
+const APP_TARGETS: &[&str] = &["kairo", "kairo_core", "kairo_filter", "kairo_sources", "songbird"];
 const DEFAULT_SUPPRESSIONS: &[(&str, &str)] =
     &[("symphonia_format_isomp4::demuxer", "error"), ("symphonia_core::formats::probe", "error")];
 
