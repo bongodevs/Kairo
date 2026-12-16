@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
 
+pub mod effects;
 pub mod filter_chain;
 pub mod filters;
 
-pub use filter_chain::KairoFilterChain;
+pub use effects::{CrossfadeCurve, CrossfadeOptions, TapeCurve, TapeEffect, TapeOptions};
+pub use filter_chain::{KairoFilterChain, TapeController};
 pub use filters::FilterError;
 
 /// Discord's decoded and encoded sample rate.

@@ -1,16 +1,54 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use kairo_filter::CrossfadeOptions;
 pub use kairo_sources::config::{AudioSourcesConfig, JioSaavnConfig, SourcesConfig};
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+pub use crate::players::settings::CrossfadeCurve;
+use crate::players::settings::{
+    default_crossfade_duration_ms, default_manual_crossfade_duration_ms,
+};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct CrossfadeConfig {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default)]
+    #[serde(alias = "enabled")]
+    pub enable: bool,
+    #[serde(default = "default_crossfade_duration_ms")]
     pub duration_ms: u64,
+    #[serde(default = "default_manual_crossfade_duration_ms")]
+    pub manual_duration_ms: u64,
+    pub curve: CrossfadeCurve,
+    pub gapless: bool,
+}
+
+impl Default for CrossfadeConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            duration_ms: default_crossfade_duration_ms(),
+            manual_duration_ms: default_manual_crossfade_duration_ms(),
+            curve: CrossfadeCurve::SCurve,
+            gapless: true,
+        }
+    }
+}
+
+impl CrossfadeConfig {
+    #[must_use]
+    pub fn to_engine(&self) -> Option<CrossfadeOptions> {
+        let duration_ms = if self.enable { self.duration_ms } else { 0 };
+        if duration_ms == 0 && !self.gapless {
+            return None;
+        }
+        Some(CrossfadeOptions {
+            duration_ms,
+            manual_duration_ms: self.manual_duration_ms,
+            curve: self.curve.to_engine(),
+            gapless: self.gapless,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

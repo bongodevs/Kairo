@@ -1,11 +1,12 @@
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use async_trait::async_trait;
+use kairo_core::Millis;
 use kairo_core::track::Track;
 use serde_json::json;
 use songbird::events::{Event, EventContext, EventHandler};
-use songbird::tracks::{PlayMode, TrackHandle};
+use songbird::tracks::PlayMode;
 
 use super::GuildId;
 use super::player::GuildPlayer;
@@ -17,6 +18,7 @@ pub(crate) struct TrackEndHandler {
     pub(crate) generation: u64,
     pub(crate) track: Track,
     pub(crate) end_reason: Arc<Mutex<Option<&'static str>>>,
+    pub(crate) end_emitted: Arc<AtomicBool>,
 }
 
 #[async_trait]
@@ -25,6 +27,9 @@ impl EventHandler for TrackEndHandler {
         let Some(player) = self.player.upgrade() else {
             return Some(Event::Cancel);
         };
+        if self.end_emitted.load(Ordering::Acquire) {
+            return Some(Event::Cancel);
+        }
         let reason = locked(&self.end_reason).take().unwrap_or_else(|| match ctx {
             EventContext::Track(tracks)
                 if tracks
@@ -36,20 +41,7 @@ impl EventHandler for TrackEndHandler {
             _ => "finished",
         });
 
-        player.clear_generation(self.generation);
-
-        let snap = self.track.snapshot(self.track.initial_position());
-        if let Ok(wire_track) = encode_snapshot(&snap, player.codecs()) {
-            let msg = json!({
-                "op": "event",
-                "type": "TrackEndEvent",
-                "guildId": player.guild_id().to_string(),
-                "track": wire_track,
-                "reason": reason,
-            })
-            .to_string();
-            player.send_lifecycle(msg).await;
-        }
+        player.handle_track_end(self.generation, &self.track, &self.end_emitted, reason).await;
         Some(Event::Cancel)
     }
 }
@@ -77,43 +69,37 @@ impl EventHandler for TrackErrorHandler {
                 .unwrap_or_else(|| String::from("track playback failed")),
             _ => String::from("track playback failed"),
         };
-        let snap = self.track.snapshot(self.track.initial_position());
-        if let Ok(wire_track) = encode_snapshot(&snap, player.codecs()) {
-            let payload = json!({
-                "op": "event",
-                "type": "TrackExceptionEvent",
-                "guildId": player.guild_id().to_string(),
-                "track": wire_track,
-                "exception": {
-                    "message": message,
-                    "severity": "common",
-                    "cause": message,
-                },
-            })
-            .to_string();
-            player.send_lifecycle(payload).await;
-        }
+        player.emit_track_exception(&self.track, &message).await;
         None
     }
 }
 
-pub(crate) struct EndTimeWatchHandler {
-    pub(crate) end_ms: u64,
+pub(crate) struct TrackWatchHandler {
+    pub(crate) player: Weak<GuildPlayer>,
+    pub(crate) generation: u64,
+    pub(crate) end_ms: Arc<Mutex<Option<u64>>>,
     pub(crate) end_reason: Arc<Mutex<Option<&'static str>>>,
-    pub(crate) handle: TrackHandle,
 }
 
 #[async_trait]
-impl EventHandler for EndTimeWatchHandler {
+impl EventHandler for TrackWatchHandler {
     async fn act(&self, ctx: &EventContext<'_>) -> Option<Event> {
-        if let EventContext::Track(tracks) = ctx
-            && let Some((state, _)) = tracks.first()
-            && u64::try_from(state.position.as_millis()).unwrap_or(0) >= self.end_ms
+        let Some(player) = self.player.upgrade() else {
+            return Some(Event::Cancel);
+        };
+        let EventContext::Track(tracks) = ctx else {
+            return None;
+        };
+        let (state, handle) = tracks.first()?;
+        let pos_ms = u64::try_from(state.position.as_millis()).unwrap_or(0);
+        if let Some(limit) = *locked(&self.end_ms)
+            && pos_ms >= limit
         {
             *locked(&self.end_reason) = Some("finished");
-            let _ = self.handle.stop();
+            let _ = handle.stop();
             return Some(Event::Cancel);
         }
+        player.arm_crossfade_if_due(self.generation, pos_ms);
         None
     }
 }
@@ -170,4 +156,54 @@ pub(crate) fn encode_player_update(
         }
     }))
     .ok()
+}
+
+impl GuildPlayer {
+    pub(super) async fn emit_track_start(&self, track: &Track, pos_ms: u64) {
+        let snapshot = track.snapshot(Millis::new(pos_ms));
+        if let Ok(wire_track) = encode_snapshot(&snapshot, self.codecs()) {
+            let msg = json!({
+                "op": "event",
+                "type": "TrackStartEvent",
+                "guildId": self.guild_id.to_string(),
+                "track": wire_track,
+            })
+            .to_string();
+            self.send_lifecycle(msg).await;
+        }
+    }
+
+    pub(super) async fn emit_track_end(&self, track: &Track, reason: &'static str) {
+        let snap = track.snapshot(track.initial_position());
+        if let Ok(wire_track) = encode_snapshot(&snap, self.codecs()) {
+            let msg = json!({
+                "op": "event",
+                "type": "TrackEndEvent",
+                "guildId": self.guild_id.to_string(),
+                "track": wire_track,
+                "reason": reason,
+            })
+            .to_string();
+            self.send_lifecycle(msg).await;
+        }
+    }
+
+    pub(super) async fn emit_track_exception(&self, track: &Track, message: &str) {
+        let snap = track.snapshot(track.initial_position());
+        if let Ok(wire_track) = encode_snapshot(&snap, self.codecs()) {
+            let payload = json!({
+                "op": "event",
+                "type": "TrackExceptionEvent",
+                "guildId": self.guild_id.to_string(),
+                "track": wire_track,
+                "exception": {
+                    "message": message,
+                    "severity": "common",
+                    "cause": message,
+                },
+            })
+            .to_string();
+            self.send_lifecycle(payload).await;
+        }
+    }
 }

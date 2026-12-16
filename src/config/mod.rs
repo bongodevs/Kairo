@@ -14,9 +14,9 @@ use serde::Deserialize;
 
 use self::sections::default_true;
 pub use self::sections::{
-    AudioSourcesConfig, CrossfadeConfig, HttpProxyConfig, JioSaavnConfig, LogFileConfig, LogFormat,
-    LogSize, LoggingConfig, MetricsConfig, PrometheusConfig, RateLimitConfig, RequestLoggingConfig,
-    SourcesConfig, TimeoutsConfig,
+    AudioSourcesConfig, CrossfadeConfig, CrossfadeCurve, HttpProxyConfig, JioSaavnConfig,
+    LogFileConfig, LogFormat, LogSize, LoggingConfig, MetricsConfig, PrometheusConfig,
+    RateLimitConfig, RequestLoggingConfig, SourcesConfig, TimeoutsConfig,
 };
 
 /// Top-level server configuration parsed from `config.toml`.

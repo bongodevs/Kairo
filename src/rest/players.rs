@@ -12,8 +12,9 @@ use super::ApiJson;
 use super::ApiQuery;
 use crate::app::AppState;
 use crate::players::filters::Omissible;
-use crate::players::player::parse_guild_id;
-use crate::players::{FiltersUpdate, GuildPlayer, PlayerRuntime, VoiceState};
+use crate::players::{
+    CrossfadeSettings, FiltersUpdate, GuildId, GuildPlayer, PlayerRuntime, TapeSettings, VoiceState,
+};
 use crate::tracks::{decode_track, encode_snapshot};
 
 #[derive(Debug, Serialize)]
@@ -21,11 +22,13 @@ use crate::tracks::{decode_track, encode_snapshot};
 pub(crate) struct PlayerResponse {
     guild_id: String,
     track: Option<crate::tracks::TrackResponse>,
+    next_track: Option<crate::tracks::TrackResponse>,
     volume: u16,
     paused: bool,
     state: PlayerStateResponse,
     voice: VoiceState,
     filters: Map<String, Value>,
+    crossfade: CrossfadeSettings,
 }
 
 #[derive(Debug, Serialize)]
@@ -64,6 +67,14 @@ pub(crate) struct PlayerUpdateRequest {
     filters: Option<FiltersUpdate>,
     #[serde(default)]
     voice: Option<VoiceUpdate>,
+    #[serde(default)]
+    next_track: Omissible<Option<TrackUpdate>>,
+    #[serde(default)]
+    crossfade: Omissible<Option<CrossfadeSettings>>,
+    #[serde(default)]
+    tape: Omissible<Option<TapeSettings>>,
+    #[serde(default)]
+    transition: Omissible<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -107,7 +118,7 @@ pub(crate) async fn get_player(
     State(state): State<AppState>,
     Path((session_id, guild_id)): Path<(String, String)>,
 ) -> Response {
-    let Some(guild_id) = parse_guild_id(&guild_id) else {
+    let Some(guild_id) = GuildId::parse(&guild_id) else {
         return (StatusCode::BAD_REQUEST, "Invalid guildId").into_response();
     };
     let Some(player) = state.sessions.get_player(&session_id, guild_id) else {
@@ -120,7 +131,7 @@ pub(crate) async fn destroy_player(
     State(state): State<AppState>,
     Path((session_id, guild_id)): Path<(String, String)>,
 ) -> Response {
-    let Some(guild_id) = parse_guild_id(&guild_id) else {
+    let Some(guild_id) = GuildId::parse(&guild_id) else {
         return (StatusCode::BAD_REQUEST, "Invalid guildId").into_response();
     };
     if state.sessions.user_id(&session_id).is_none() {
@@ -138,7 +149,7 @@ pub(crate) async fn update_player(
     ApiQuery(query): ApiQuery<UpdatePlayerQuery>,
     ApiJson(body): ApiJson<PlayerUpdateRequest>,
 ) -> Response {
-    let Some(guild_id) = parse_guild_id(&guild_id_raw) else {
+    let Some(guild_id) = GuildId::parse(&guild_id_raw) else {
         return (StatusCode::BAD_REQUEST, "Invalid guildId").into_response();
     };
     let Some(user_id) = state.sessions.user_id(&session_id) else {
@@ -193,6 +204,7 @@ pub(crate) async fn update_player(
         session_id: session_id.clone(),
         bitrate: state.opus_bitrate,
         connect_timeout: state.voice_connect_timeout,
+        default_crossfade: state.default_crossfade,
     };
     let Some(player) = state.sessions.get_or_create_player(&session_id, guild_id, runtime) else {
         return (StatusCode::NOT_FOUND, "Session not found").into_response();
@@ -221,6 +233,32 @@ pub(crate) async fn update_player(
     if let Some(volume) = body.volume {
         player.set_volume(volume);
     }
+
+    match body.crossfade {
+        Omissible::Omitted => {}
+        Omissible::Present(None) => player.set_crossfade(None),
+        Omissible::Present(Some(cfg)) => player.set_crossfade(Some(cfg.to_engine())),
+    }
+
+    match body.tape {
+        Omissible::Omitted => {}
+        Omissible::Present(None) => player.set_tape(None),
+        Omissible::Present(Some(cfg)) => player.set_tape(cfg.to_engine()),
+    }
+
+    let next_track_action = match body.next_track {
+        Omissible::Omitted => None,
+        Omissible::Present(None) => Some(TrackAction::Stop),
+        Omissible::Present(Some(t)) => Some(
+            resolve_track_action(
+                &state,
+                Omissible::Present(Some(t)),
+                Omissible::Omitted,
+                Omissible::Omitted,
+            )
+            .await,
+        ),
+    };
 
     let track_action =
         resolve_track_action(&state, body.track, body.encoded_track, body.identifier).await;
@@ -264,6 +302,22 @@ pub(crate) async fn update_player(
             tracing::warn!(guild = %guild_id, %status, %msg, "player update track resolution failed");
             return (status, msg).into_response();
         }
+    }
+
+    match next_track_action {
+        None => {}
+        Some(TrackAction::Stop | TrackAction::Unchanged) => player.set_next_track(None),
+        Some(TrackAction::Play(next)) => player.set_next_track(Some(next)),
+        Some(TrackAction::Error(status, msg)) => {
+            tracing::warn!(guild = %guild_id, %status, %msg, "player update nextTrack resolution failed");
+            return (status, msg).into_response();
+        }
+    }
+
+    if body.transition.into_option() == Some(true)
+        && let Err(msg) = player.transition_now().await
+    {
+        return (StatusCode::BAD_REQUEST, msg).into_response();
     }
 
     render_player_response(&player).await
@@ -391,15 +445,18 @@ async fn render_player_response(player: &GuildPlayer) -> Response {
 
 async fn render_player(player: &GuildPlayer) -> Result<PlayerResponse, StatusCode> {
     let snap = player.snapshot().await;
-    let track = match snap.track.as_ref() {
-        Some(t) => Some(
-            encode_snapshot(t, player.codecs()).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
-        ),
-        None => None,
+    let encode_opt = |t: Option<&kairo_core::track::TrackSnapshot>| match t {
+        Some(s) => encode_snapshot(s, player.codecs())
+            .map(Some)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR),
+        None => Ok(None),
     };
+    let track = encode_opt(snap.track.as_ref())?;
+    let next_track = encode_opt(snap.next_track.as_ref())?;
     Ok(PlayerResponse {
         guild_id: player.guild_id().to_string(),
         track,
+        next_track,
         volume: snap.volume,
         paused: snap.paused,
         state: PlayerStateResponse {
@@ -410,5 +467,6 @@ async fn render_player(player: &GuildPlayer) -> Result<PlayerResponse, StatusCod
         },
         voice: snap.voice,
         filters: snap.filters,
+        crossfade: snap.crossfade,
     })
 }
