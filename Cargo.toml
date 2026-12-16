@@ -1,6 +1,6 @@
 [package]
 name = "kairo"
-version = "4.8.10"
+version = "4.8.11"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
