@@ -250,7 +250,7 @@ async fn rest_auth_info_stats_and_track_codec_routes() {
 #[tokio::test]
 async fn websocket_ready_and_session_resume() {
     let state = test_state().await;
-    let addr = spawn_test_server(state).await;
+    let addr = spawn_test_server(state.clone()).await;
 
     let req = tokio_tungstenite::tungstenite::http::Request::builder()
         .uri(format!("ws://{addr}/v4/websocket"))
@@ -284,6 +284,10 @@ async fn websocket_ready_and_session_resume() {
 
     drop(ws);
     tokio::time::sleep(Duration::from_millis(50)).await;
+    state
+        .sessions
+        .send_lifecycle(&session_id, json!({ "op": "event", "type": "TestReplay" }).to_string())
+        .await;
 
     let resume_req = tokio_tungstenite::tungstenite::http::Request::builder()
         .uri(format!("ws://{addr}/v4/websocket"))
@@ -304,6 +308,10 @@ async fn websocket_ready_and_session_resume() {
     assert_eq!(ready2["op"], "ready");
     assert_eq!(ready2["resumed"], true);
     assert_eq!(ready2["sessionId"], session_id);
+    let replayed: Value =
+        serde_json::from_str(resumed_ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(replayed["op"], "event");
+    assert_eq!(replayed["type"], "TestReplay");
 }
 
 pub(super) async fn answer_discovery(socket: UdpSocket, ssrc: u32) -> UdpSocket {
@@ -418,7 +426,7 @@ async fn songbird_voice_connection_connects_and_closes_cleanly() {
     let gateway = tokio::spawn(fake_songbird_gateway(listener, voice_port));
 
     let state = test_state().await;
-    let addr = spawn_test_server(state).await;
+    let addr = spawn_test_server(state.clone()).await;
 
     let ws_req = tokio_tungstenite::tungstenite::http::Request::builder()
         .uri(format!("ws://{addr}/v4/websocket"))

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -10,6 +10,7 @@ use crate::players::{GuildId, GuildPlayer, PlayerRegistry, PlayerRuntime};
 use crate::utils::locked;
 
 const DEFAULT_RESUME_TIMEOUT: i64 = 60;
+const MAX_RESUME_BACKLOG: usize = 64;
 
 #[derive(Clone)]
 pub(crate) struct SessionSink {
@@ -48,6 +49,7 @@ struct Session {
     outbound: Option<SessionSink>,
     resuming: bool,
     timeout: i64,
+    backlog: VecDeque<String>,
 }
 
 impl Session {
@@ -60,7 +62,18 @@ impl Session {
             outbound: None,
             resuming: false,
             timeout,
+            backlog: VecDeque::new(),
         }
+    }
+
+    fn push_backlog(&mut self, message: String) {
+        if !self.resuming {
+            return;
+        }
+        if self.backlog.len() >= MAX_RESUME_BACKLOG {
+            self.backlog.pop_front();
+        }
+        self.backlog.push_back(message);
     }
 }
 
@@ -146,6 +159,14 @@ impl SessionStore {
         paused.expiry.abort();
         sessions.open.insert(session_id.to_owned(), paused.session);
         true
+    }
+
+    pub(crate) fn take_backlog(&self, session_id: &str) -> Vec<String> {
+        let mut sessions = locked(&self.inner);
+        let Some(session) = sessions.open.get_mut(session_id) else {
+            return Vec::new();
+        };
+        session.backlog.drain(..).collect()
     }
 
     pub(crate) fn set_resume(
@@ -246,20 +267,47 @@ impl SessionStore {
     }
 
     pub(crate) async fn send_lifecycle(&self, session_id: &str, message: String) {
-        let tx = locked(&self.inner)
-            .open
-            .get(session_id)
-            .and_then(|s| Some(s.outbound.as_ref()?.messages.clone()));
-        if let Some(tx) = tx {
-            let _ = tx.send(message).await;
+        let tx = {
+            let mut sessions = locked(&self.inner);
+            if let Some(session) = sessions.open.get_mut(session_id) {
+                match session.outbound.as_ref() {
+                    Some(sink) => Some(sink.messages.clone()),
+                    None => {
+                        session.push_backlog(message);
+                        return;
+                    }
+                }
+            } else {
+                if let Some(paused) = sessions.paused.get_mut(session_id) {
+                    paused.session.push_backlog(message);
+                }
+                return;
+            }
+        };
+        if let Some(tx) = tx
+            && let Err(mpsc::error::SendError(unsent)) = tx.send(message).await
+        {
+            let mut sessions = locked(&self.inner);
+            if let Some(session) = sessions.open.get_mut(session_id) {
+                session.push_backlog(unsent);
+            } else if let Some(paused) = sessions.paused.get_mut(session_id) {
+                paused.session.push_backlog(unsent);
+            }
         }
     }
 
-    pub(crate) fn close_or_pause(self: &Arc<Self>, session_id: &str) -> Option<ClosedPlayers> {
+    pub(crate) fn close_or_pause(
+        self: &Arc<Self>,
+        session_id: &str,
+        unsent: Vec<String>,
+    ) -> Option<ClosedPlayers> {
         let mut sessions = locked(&self.inner);
         let mut session = sessions.open.remove(session_id)?;
         session.outbound = None;
         if session.resuming {
+            for msg in unsent {
+                session.push_backlog(msg);
+            }
             let window = Duration::from_secs(u64::try_from(session.timeout).unwrap_or(0));
             let store = Arc::clone(self);
             let id = session_id.to_owned();
