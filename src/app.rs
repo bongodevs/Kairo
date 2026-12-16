@@ -9,14 +9,14 @@ use axum::http::StatusCode;
 use axum::middleware;
 use axum::routing::{get, patch, post};
 use kairo_core::track::codec::TrackCodecs;
+use kairo_filter::CrossfadeOptions;
 use kairo_sources::SourceRegistry;
 use songbird::driver::{Bitrate, Scheduler};
 use tokio::net::TcpListener;
 
 use crate::config::{Config, RequestLoggingConfig};
 use crate::error::error_middleware;
-use crate::players::FilterPolicy;
-use crate::players::player::build_scheduler;
+use crate::players::{FilterPolicy, build_scheduler};
 use crate::rest::{api_version_header, auth_middleware, players, request_log_middleware, routes};
 use crate::route_planner::RoutePlanner;
 use crate::session::SessionStore;
@@ -35,6 +35,7 @@ pub(crate) struct AppState {
     pub(crate) sources: Arc<SourceRegistry>,
     pub(crate) codecs: Arc<TrackCodecs>,
     pub(crate) filter_policy: FilterPolicy,
+    pub(crate) default_crossfade: Option<CrossfadeOptions>,
     pub(crate) opus_bitrate: Bitrate,
     pub(crate) player_update_interval: Duration,
     pub(crate) voice_connect_timeout: Duration,
@@ -85,6 +86,7 @@ impl AppState {
             sources,
             codecs: Arc::new(codecs),
             filter_policy: FilterPolicy::configured(&config.lavalink.server.filters),
+            default_crossfade: config.crossfade.to_engine(),
             opus_bitrate: config.lavalink.server.opus_bitrate(),
             player_update_interval: Duration::from_secs(
                 config.lavalink.server.player_update_interval.max(1),

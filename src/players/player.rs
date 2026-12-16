@@ -1,100 +1,42 @@
-use std::num::NonZeroUsize;
-use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kairo_core::Millis;
 use kairo_core::filters::Filters;
+use kairo_core::track::Track;
 use kairo_core::track::codec::TrackCodecs;
-use kairo_core::track::{Track, TrackSnapshot};
-use kairo_filter::KairoFilterChain;
-use kairo_sources::SourceRegistry;
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use kairo_filter::{CrossfadeOptions, KairoFilterChain, TapeController, TapeOptions};
+use serde_json::{Map, Value};
 use songbird::Config as DriverConfig;
-use songbird::driver::{Bitrate, Scheduler, SchedulerConfig, SchedulerMode};
 use songbird::events::{Event, EventData, TrackEvent};
 use songbird::id::{ChannelId, GuildId as SbGuildId, UserId};
-use songbird::tracks::{Track as SbTrack, TrackHandle};
+use songbird::tracks::Track as SbTrack;
 use songbird::{ConnectionInfo, CoreEvent, Driver};
 
 use super::GuildId;
 use super::events::{
-    DriverDisconnectHandler, EndTimeWatchHandler, TrackEndHandler, TrackErrorHandler,
+    DriverDisconnectHandler, TrackEndHandler, TrackErrorHandler, TrackWatchHandler,
     encode_player_update,
 };
-use crate::session::SessionStore;
-use crate::tracks::encode_snapshot;
+pub(crate) use super::settings::{CrossfadeSettings, PlayerRuntime, PlayerSnapshot, VoiceState};
+use super::transition::{ActiveFade, ActiveTrack, TrackInit};
 use crate::utils::locked;
 
-pub(crate) fn build_scheduler() -> Scheduler {
-    let mut cfg = SchedulerConfig::default();
-    if let Some(n) = NonZeroUsize::new(8) {
-        cfg.strategy = SchedulerMode::MaxPerThread(n);
-    }
-    cfg.move_expensive_tasks = true;
-    Scheduler::new(cfg)
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct VoiceState {
-    pub(crate) token: String,
-    pub(crate) endpoint: String,
-    pub(crate) session_id: String,
-    pub(crate) channel_id: Option<String>,
-}
-
-#[derive(Clone)]
-pub(crate) struct PlayerRuntime {
-    pub(crate) sources: Arc<SourceRegistry>,
-    pub(crate) codecs: Arc<TrackCodecs>,
-    pub(crate) sessions: Arc<SessionStore>,
-    pub(crate) scheduler: Scheduler,
-    pub(crate) session_id: String,
-    pub(crate) bitrate: Bitrate,
-    pub(crate) connect_timeout: Duration,
-}
-
-struct ActiveTrack {
-    generation: u64,
-    track: Track,
-    handle: TrackHandle,
-    end_reason: Arc<Mutex<Option<&'static str>>>,
-}
-
-impl Clone for ActiveTrack {
-    fn clone(&self) -> Self {
-        Self {
-            generation: self.generation,
-            track: self.track.make_clone(),
-            handle: self.handle.clone(),
-            end_reason: Arc::clone(&self.end_reason),
-        }
-    }
-}
-
-pub(crate) struct PlayerSnapshot {
-    pub(crate) track: Option<TrackSnapshot>,
-    pub(crate) position: u64,
-    pub(crate) volume: u16,
-    pub(crate) paused: bool,
-    pub(crate) connected: bool,
-    pub(crate) ping: i64,
-    pub(crate) voice: VoiceState,
-    pub(crate) filters: Map<String, Value>,
-}
-
 pub(crate) struct GuildPlayer {
-    guild_id: GuildId,
-    runtime: PlayerRuntime,
+    pub(crate) guild_id: GuildId,
+    pub(super) runtime: PlayerRuntime,
     driver: Mutex<Option<Driver>>,
     voice_connect: tokio::sync::Mutex<()>,
-    current: Mutex<Option<ActiveTrack>>,
-    generation: AtomicU64,
+    pub(super) current: Mutex<Option<ActiveTrack>>,
+    pub(super) next_track: Mutex<Option<Track>>,
+    crossfade_override: Mutex<Option<Option<CrossfadeOptions>>>,
+    pub(super) active_fade: Mutex<Option<ActiveFade>>,
+    pub(super) fade_starting: AtomicBool,
+    pub(super) tape: Arc<TapeController>,
+    pub(super) generation: AtomicU64,
     volume: AtomicU16,
-    paused: AtomicBool,
+    pub(super) paused: AtomicBool,
     pub(crate) connected: Arc<AtomicBool>,
     voice: Mutex<VoiceState>,
     filters: Mutex<Filters>,
@@ -111,6 +53,11 @@ impl GuildPlayer {
             driver: Mutex::new(None),
             voice_connect: tokio::sync::Mutex::new(()),
             current: Mutex::new(None),
+            next_track: Mutex::new(None),
+            crossfade_override: Mutex::new(None),
+            active_fade: Mutex::new(None),
+            fade_starting: AtomicBool::new(false),
+            tape: Arc::new(TapeController::new()),
             generation: AtomicU64::new(0),
             volume: AtomicU16::new(100),
             paused: AtomicBool::new(false),
@@ -137,8 +84,44 @@ impl GuildPlayer {
         locked(&self.current).is_some()
     }
 
+    pub(super) fn master_volume_gain(&self) -> f32 {
+        f32::from(self.volume.load(Ordering::Acquire)) / 100.0
+    }
+
+    pub(crate) fn effective_crossfade_options(&self) -> Option<CrossfadeOptions> {
+        locked(&self.crossfade_override).unwrap_or(self.runtime.default_crossfade)
+    }
+
+    pub(crate) fn set_crossfade(&self, override_opts: Option<Option<CrossfadeOptions>>) {
+        *locked(&self.crossfade_override) = override_opts;
+    }
+
+    pub(crate) fn set_next_track(&self, track: Option<Track>) {
+        *locked(&self.next_track) = track;
+    }
+
+    pub(crate) fn set_tape(&self, options: Option<TapeOptions>) {
+        self.tape.set_options(options);
+        if let Some(opts) = options {
+            let _ = opts;
+            if self.paused.load(Ordering::Acquire) {
+                self.tape.snap_paused();
+            }
+        } else if self.paused.load(Ordering::Acquire) {
+            if let Some(active) = locked(&self.current).as_ref() {
+                let _ = active.handle.pause();
+            }
+            if let Some(fade) = locked(&self.active_fade).as_ref() {
+                let _ = fade.in_handle.pause();
+            }
+        }
+    }
+
     pub(crate) async fn snapshot(&self) -> PlayerSnapshot {
         let active = locked(&self.current).clone();
+        let next_track =
+            locked(&self.next_track).as_ref().map(|t| t.snapshot(t.initial_position()));
+        let crossfade = CrossfadeSettings::from_engine(self.effective_crossfade_options());
         let (connected, ping) = self.connection_state();
         let (track, position) = match active {
             Some(active) => {
@@ -161,6 +144,8 @@ impl GuildPlayer {
         };
         PlayerSnapshot {
             track,
+            next_track,
+            crossfade,
             position,
             volume: self.volume.load(Ordering::Acquire),
             paused: self.paused.load(Ordering::Acquire),
@@ -229,7 +214,7 @@ impl GuildPlayer {
         Ok(true)
     }
 
-    fn with_driver<R>(self: &Arc<Self>, f: impl FnOnce(&mut Driver) -> R) -> R {
+    pub(super) fn with_driver<R>(self: &Arc<Self>, f: impl FnOnce(&mut Driver) -> R) -> R {
         let mut guard = locked(&self.driver);
         let driver = guard.get_or_insert_with(|| {
             let cfg = DriverConfig::default()
@@ -239,7 +224,7 @@ impl GuildPlayer {
             let mut driver = Driver::new(cfg);
             driver.set_bitrate(self.runtime.bitrate);
             let filters = *locked(&self.filters);
-            if let Ok(chain) = KairoFilterChain::new(filters) {
+            if let Ok(chain) = KairoFilterChain::with_tape(filters, Some(Arc::clone(&self.tape))) {
                 driver.set_filters(vec![Box::new(chain)]);
             }
             driver.add_global_event(
@@ -251,35 +236,20 @@ impl GuildPlayer {
         f(driver)
     }
 
-    pub(crate) async fn play(
-        self: &Arc<Self>,
-        mut track: Track,
-        start_ms: Option<u64>,
-        end_ms: Option<u64>,
-        pause: bool,
-    ) -> Result<(), String> {
-        let input = self.runtime.sources.open_input(&track).await?;
-        let pos_ms = start_ms.unwrap_or_else(|| track.initial_position().get());
-        track.set_initial_position(Millis::new(pos_ms));
-        let snapshot = track.snapshot(Millis::new(pos_ms));
-
-        let vol = f32::from(self.volume.load(Ordering::Acquire)) / 100.0;
-        let mut sb_track = SbTrack::from(input).volume(vol);
-        if pause {
+    pub(super) fn build_sb_track(self: &Arc<Self>, init: TrackInit<'_>) -> SbTrack {
+        let mut sb_track = SbTrack::from(init.input).volume(init.volume);
+        if init.paused {
             sb_track = sb_track.pause();
         }
-
-        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        let end_reason = Arc::new(Mutex::new(None));
-
         sb_track.events.add_event(
             EventData::new(
                 Event::Track(TrackEvent::End),
                 TrackEndHandler {
                     player: Arc::downgrade(self),
-                    generation,
-                    track: track.make_clone(),
-                    end_reason: Arc::clone(&end_reason),
+                    generation: init.generation,
+                    track: init.track.make_clone(),
+                    end_reason: Arc::clone(&init.end_reason),
+                    end_emitted: init.end_emitted,
                 },
             ),
             Duration::ZERO,
@@ -289,12 +259,76 @@ impl GuildPlayer {
                 Event::Track(TrackEvent::Error),
                 TrackErrorHandler {
                     player: Arc::downgrade(self),
-                    track: track.make_clone(),
-                    end_reason: Arc::clone(&end_reason),
+                    track: init.track.make_clone(),
+                    end_reason: Arc::clone(&init.end_reason),
                 },
             ),
             Duration::ZERO,
         );
+        sb_track.events.add_event(
+            EventData::new(
+                Event::Periodic(Duration::from_millis(20), None),
+                TrackWatchHandler {
+                    player: Arc::downgrade(self),
+                    generation: init.generation,
+                    end_ms: init.end_ms,
+                    end_reason: init.end_reason,
+                },
+            ),
+            Duration::ZERO,
+        );
+        sb_track
+    }
+
+    pub(crate) async fn play(
+        self: &Arc<Self>,
+        track: Track,
+        start_ms: Option<u64>,
+        end_ms: Option<u64>,
+        pause: bool,
+    ) -> Result<(), String> {
+        self.start_track_internal(track, start_ms, end_ms, pause, true).await
+    }
+
+    pub(super) async fn start_track_internal(
+        self: &Arc<Self>,
+        mut track: Track,
+        start_ms: Option<u64>,
+        end_ms: Option<u64>,
+        pause: bool,
+        clear_pending: bool,
+    ) -> Result<(), String> {
+        if clear_pending {
+            self.cancel_active_fade();
+            *locked(&self.next_track) = None;
+        }
+        let input = self.runtime.sources.open_input(&track).await?;
+        let pos_ms = start_ms.unwrap_or_else(|| track.initial_position().get());
+        track.set_initial_position(Millis::new(pos_ms));
+        if clear_pending {
+            if pause {
+                self.tape.snap_paused();
+            } else {
+                self.tape.snap_playing();
+            }
+        }
+
+        let vol = self.master_volume_gain();
+        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let end_reason = Arc::new(Mutex::new(None));
+        let end_emitted = Arc::new(AtomicBool::new(false));
+        let end_ms = Arc::new(Mutex::new(end_ms));
+
+        let sb_track = self.build_sb_track(TrackInit {
+            track: &track,
+            input,
+            volume: vol,
+            paused: pause,
+            generation,
+            end_reason: Arc::clone(&end_reason),
+            end_emitted: Arc::clone(&end_emitted),
+            end_ms: Arc::clone(&end_ms),
+        });
 
         let handle = self.with_driver(|driver| {
             if let Some(prev) = locked(&self.current).take() {
@@ -302,39 +336,29 @@ impl GuildPlayer {
             }
             driver.play_only(sb_track)
         });
-        if let Some(end_ms) = end_ms {
-            let _ = handle.add_event(
-                Event::Periodic(Duration::from_millis(50), None),
-                EndTimeWatchHandler {
-                    end_ms,
-                    end_reason: Arc::clone(&end_reason),
-                    handle: handle.clone(),
-                },
-            );
-        }
 
         if pos_ms > 0 {
             let _ = handle.seek_async(Duration::from_millis(pos_ms)).await;
         }
 
         self.paused.store(pause, Ordering::Release);
-        *locked(&self.current) = Some(ActiveTrack { generation, track, handle, end_reason });
+        *locked(&self.current) = Some(ActiveTrack {
+            generation,
+            track: track.make_clone(),
+            handle,
+            end_reason,
+            end_emitted,
+            end_ms,
+        });
         self.runtime.sessions.set_player_playing(&self.runtime.session_id, self.guild_id, !pause);
-
-        if let Ok(wire_track) = encode_snapshot(&snapshot, &self.runtime.codecs) {
-            let msg = json!({
-                "op": "event",
-                "type": "TrackStartEvent",
-                "guildId": self.guild_id.to_string(),
-                "track": wire_track,
-            })
-            .to_string();
-            self.send_lifecycle(msg).await;
-        }
+        self.emit_track_start(&track, pos_ms).await;
         Ok(())
     }
 
     pub(crate) fn stop(&self) {
+        self.cancel_active_fade();
+        *locked(&self.next_track) = None;
+        self.tape.snap_playing();
         if let Some(active) = locked(&self.current).as_ref() {
             *locked(&active.end_reason) = Some("stopped");
             let _ = active.handle.stop();
@@ -343,16 +367,25 @@ impl GuildPlayer {
 
     pub(crate) fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::Release);
-        let has_track = if let Some(active) = locked(&self.current).as_ref() {
-            if paused {
-                let _ = active.handle.pause();
-            } else {
-                let _ = active.handle.play();
+        let handles = {
+            let mut list = Vec::with_capacity(2);
+            if let Some(active) = locked(&self.current).as_ref() {
+                list.push(active.handle.clone());
             }
-            true
-        } else {
-            false
+            if let Some(fade) = locked(&self.active_fade).as_ref() {
+                list.push(fade.in_handle.clone());
+            }
+            list
         };
+        let has_track = !handles.is_empty();
+        if paused {
+            self.tape.begin_pause(handles);
+        } else {
+            self.tape.begin_resume();
+            for handle in handles {
+                let _ = handle.play();
+            }
+        }
         if has_track {
             self.runtime.sessions.set_player_playing(
                 &self.runtime.session_id,
@@ -365,14 +398,23 @@ impl GuildPlayer {
     pub(crate) fn set_volume(&self, volume: u16) {
         let clamped = volume.min(1000);
         self.volume.store(clamped, Ordering::Release);
-        if let Some(active) = locked(&self.current).as_ref() {
-            let _ = active.handle.set_volume(f32::from(clamped) / 100.0);
+        let gain = f32::from(clamped) / 100.0;
+        if locked(&self.active_fade).is_some() {
+            if let Some(driver) = locked(&self.driver).as_mut() {
+                driver.set_crossfade_volume(gain);
+            }
+        } else if let Some(active) = locked(&self.current).as_ref() {
+            let _ = active.handle.set_volume(gain);
         }
     }
 
     pub(crate) async fn seek(&self, position_ms: u64) -> Result<(), String> {
+        self.cancel_active_fade();
+        *locked(&self.next_track) = None;
+        self.tape.reset();
         let handle = locked(&self.current).as_ref().map(|a| a.handle.clone());
         if let Some(handle) = handle {
+            let _ = handle.set_volume(self.master_volume_gain());
             handle
                 .seek_async(Duration::from_millis(position_ms))
                 .await
@@ -382,17 +424,8 @@ impl GuildPlayer {
     }
 
     pub(crate) fn set_end_time(&self, end_ms: Option<u64>) {
-        if let Some(active) = locked(&self.current).as_mut()
-            && let Some(end_ms) = end_ms
-        {
-            let _ = active.handle.add_event(
-                Event::Periodic(Duration::from_millis(50), None),
-                EndTimeWatchHandler {
-                    end_ms,
-                    end_reason: Arc::clone(&active.end_reason),
-                    handle: active.handle.clone(),
-                },
-            );
+        if let Some(active) = locked(&self.current).as_ref() {
+            *locked(&active.end_ms) = end_ms;
         }
     }
 
@@ -401,7 +434,8 @@ impl GuildPlayer {
         filters: Filters,
         wire: Map<String, Value>,
     ) -> Result<(), String> {
-        let chain = KairoFilterChain::new(filters).map_err(|e| e.to_string())?;
+        let chain = KairoFilterChain::with_tape(filters, Some(Arc::clone(&self.tape)))
+            .map_err(|e| e.to_string())?;
         *locked(&self.filters) = filters;
         *locked(&self.filters_wire) = wire;
         if let Some(driver) = locked(&self.driver).as_mut() {
@@ -412,6 +446,9 @@ impl GuildPlayer {
 
     pub(crate) async fn shutdown(&self) {
         let _guard = self.voice_connect.lock().await;
+        self.cancel_active_fade();
+        *locked(&self.next_track) = None;
+        self.tape.set_options(None);
         if let Some(active) = locked(&self.current).take() {
             *locked(&active.end_reason) = Some("cleanup");
             let _ = active.handle.stop();
@@ -424,7 +461,7 @@ impl GuildPlayer {
         self.runtime.sessions.set_player_playing(&self.runtime.session_id, self.guild_id, false);
     }
 
-    pub(super) fn clear_generation(&self, generation: u64) {
+    pub(super) fn clear_generation(&self, generation: u64) -> bool {
         let cleared = {
             let mut current = locked(&self.current);
             if current.as_ref().is_some_and(|a| a.generation == generation) {
@@ -441,6 +478,7 @@ impl GuildPlayer {
                 false,
             );
         }
+        cleared
     }
 
     pub(super) fn mark_disconnected(&self) {
@@ -450,8 +488,4 @@ impl GuildPlayer {
     pub(super) async fn send_lifecycle(&self, msg: String) {
         self.runtime.sessions.send_lifecycle(&self.runtime.session_id, msg).await;
     }
-}
-
-pub(crate) fn parse_guild_id(raw: &str) -> Option<GuildId> {
-    u64::from_str(raw).ok().map(GuildId::new)
 }

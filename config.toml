@@ -24,7 +24,7 @@ resamplingQuality = "LOW"
 useSeekGhosting = true
 sessionTimeout = 60
 
-# Upstream HTTP timeouts, matching the reference's `lavalink.server.timeouts` defaults.
+# Upstream HTTP timeouts `lavalink.server.timeouts` defaults.
 # [lavalink.server.timeouts]
 # connectTimeoutMs = 3000
 # connectionRequestTimeoutMs = 3000
@@ -37,6 +37,14 @@ jiosaavn = true
 
 [sources]
 providers = [] # ordered mirror templates, e.g. "jiosaavn:jssearch:%QUERY%"
+
+# Optional track crossfade and gapless defaults.
+# [crossfade]
+# enable = false
+# durationMs = 6000
+# manualDurationMs = 3500
+# curve = "sCurve" # linear | exp | log | sCurve | sinusoidal
+# gapless = true
 
 # Direct JioSaavn source configuration (set `secretKey` for direct full-track DES decryption).
 [sources.jiosaavn]

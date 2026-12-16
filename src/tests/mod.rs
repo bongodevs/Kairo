@@ -1,5 +1,6 @@
 mod jiosaavn;
 mod playback;
+mod transitions;
 
 use std::net::SocketAddr;
 use std::path::Path;
