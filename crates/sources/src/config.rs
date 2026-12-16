@@ -1,13 +1,10 @@
-use std::collections::BTreeSet;
 use std::fmt;
 
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
 pub struct SourcesConfig {
-    #[serde(default)]
-    pub providers: Vec<String>,
-    #[serde(default)]
     pub jiosaavn: JioSaavnConfig,
 }
 
@@ -29,29 +26,17 @@ impl SourcesConfig {
 }
 
 #[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct JioSaavnConfig {
-    #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default)]
     pub secret_key: Option<String>,
-    #[serde(default)]
     pub endpoint: Option<String>,
-    #[serde(default = "default_artist_tracks")]
     pub artist_top_tracks: usize,
-    #[serde(default = "default_true")]
-    pub mirror: bool,
 }
 
 impl Default for JioSaavnConfig {
     fn default() -> Self {
-        Self {
-            enabled: true,
-            secret_key: None,
-            endpoint: None,
-            artist_top_tracks: default_artist_tracks(),
-            mirror: true,
-        }
+        Self { enabled: true, secret_key: None, endpoint: None, artist_top_tracks: 20 }
     }
 }
 
@@ -62,19 +47,15 @@ impl fmt::Debug for JioSaavnConfig {
             .field("secret_key", &self.secret_key.as_ref().map(|_| "<redacted>"))
             .field("endpoint", &self.endpoint)
             .field("artist_top_tracks", &self.artist_top_tracks)
-            .field("mirror", &self.mirror)
             .finish()
     }
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct AudioSourcesConfig {
-    #[serde(default = "default_true")]
     pub http: bool,
-    #[serde(default)]
     pub local: bool,
-    #[serde(default = "default_true")]
     pub jiosaavn: bool,
 }
 
@@ -84,19 +65,6 @@ impl Default for AudioSourcesConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FallbackPlaceholder {
-    Isrc,
-    Query,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FallbackProvider {
-    pub source: String,
-    pub template: String,
-    pub placeholder: FallbackPlaceholder,
-}
-
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SourceConfigError {
@@ -104,51 +72,25 @@ pub enum SourceConfigError {
     InvalidJioSaavnSecretKey,
     #[error("jiosaavn endpoint must be an http or https URL without whitespace")]
     InvalidJioSaavnEndpoint,
-    #[error("fallback provider {entry:?} must be source:template with %ISRC% or %QUERY%")]
-    InvalidProvider { entry: String },
-    #[error("fallback provider {entry:?} names unknown source {source_name:?}")]
-    UnknownProvider { entry: String, source_name: String },
 }
 
-pub fn resolve_providers<'a>(
-    providers: &[String],
-    sources: impl IntoIterator<Item = &'a str>,
-) -> Result<Vec<FallbackProvider>, SourceConfigError> {
-    let known: BTreeSet<&str> = sources.into_iter().collect();
-    let mut resolved = Vec::with_capacity(providers.len());
-    for entry in providers {
-        let Some((source, template)) = entry.split_once(':') else {
-            return Err(SourceConfigError::InvalidProvider { entry: entry.clone() });
-        };
-        if source.is_empty() || template.is_empty() {
-            return Err(SourceConfigError::InvalidProvider { entry: entry.clone() });
-        }
-        if !known.contains(source) {
-            return Err(SourceConfigError::UnknownProvider {
-                entry: entry.clone(),
-                source_name: source.to_owned(),
-            });
-        }
-        let has_isrc = template.contains("%ISRC%");
-        let has_query = template.contains("%QUERY%");
-        let placeholder = match (has_isrc, has_query) {
-            (true, false) => FallbackPlaceholder::Isrc,
-            (false, true) => FallbackPlaceholder::Query,
-            _ => return Err(SourceConfigError::InvalidProvider { entry: entry.clone() }),
-        };
-        resolved.push(FallbackProvider {
-            source: source.to_owned(),
-            template: template.to_owned(),
-            placeholder,
-        });
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sources_config_validates_secret_key_and_endpoint() {
+        let mut cfg = SourcesConfig::default();
+        assert!(cfg.validate().is_ok());
+
+        cfg.jiosaavn.secret_key = Some(String::from("short"));
+        assert_eq!(cfg.validate(), Err(SourceConfigError::InvalidJioSaavnSecretKey));
+
+        cfg.jiosaavn.secret_key = Some(String::from("12345678"));
+        cfg.jiosaavn.endpoint = Some(String::from("ftp://bad host"));
+        assert_eq!(cfg.validate(), Err(SourceConfigError::InvalidJioSaavnEndpoint));
+
+        cfg.jiosaavn.endpoint = Some(String::from("https://www.jiosaavn.com/api.php"));
+        assert!(cfg.validate().is_ok());
     }
-    Ok(resolved)
-}
-
-const fn default_true() -> bool {
-    true
-}
-
-const fn default_artist_tracks() -> usize {
-    20
 }

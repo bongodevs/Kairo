@@ -28,17 +28,11 @@ static ITEM_URL: LazyLock<Option<Regex>> = LazyLock::new(|| {
     .ok()
 });
 
-pub(crate) enum JioSaavnOpen {
-    Url(String),
-    Mirror { title: String, author: String, isrc: Option<String> },
-}
-
 pub struct JioSaavnSource {
     client: reqwest::Client,
     endpoint: String,
     secret_key: Option<[u8; 8]>,
     artist_top_tracks: usize,
-    mirror: bool,
 }
 
 impl JioSaavnSource {
@@ -47,18 +41,13 @@ impl JioSaavnSource {
             return None;
         }
         let secret_key = cfg.secret_key.as_deref().and_then(|raw| raw.as_bytes().try_into().ok());
-        tracing::info!(
-            direct_decrypt = secret_key.is_some(),
-            mirror = cfg.mirror,
-            "jiosaavn source ready"
-        );
+        tracing::info!(direct_decrypt = secret_key.is_some(), "jiosaavn source ready");
         let client = reqwest::Client::builder().timeout(timeout).build().unwrap_or_default();
         Some(Self {
             client,
             endpoint: cfg.endpoint.clone().unwrap_or_else(|| String::from(DEFAULT_ENDPOINT)),
             secret_key,
             artist_top_tracks: cfg.artist_top_tracks.min(MAX_TRACKS),
-            mirror: cfg.mirror,
         })
     }
 
@@ -92,23 +81,12 @@ impl JioSaavnSource {
         }
     }
 
-    pub(crate) fn resolve_open(
-        &self,
-        track: &Track,
-        allow_mirror: bool,
-    ) -> Result<JioSaavnOpen, String> {
+    pub(crate) async fn open_url(&self, track: &Track) -> Result<String, String> {
         let info = track.info().ok_or_else(|| String::from("unresolved JioSaavn track"))?;
         if is_preview(track)? {
-            return preview_url(track).map(JioSaavnOpen::Url);
+            return preview_url(track);
         }
-        if allow_mirror && self.mirror {
-            return Ok(JioSaavnOpen::Mirror {
-                title: info.title.clone(),
-                author: info.author.clone(),
-                isrc: info.isrc.clone(),
-            });
-        }
-        Err(String::from("direct URL lookup required"))
+        self.resolve_direct_url(&info.identifier).await
     }
 
     pub async fn resolve_direct_url(&self, identifier: &str) -> Result<String, String> {
