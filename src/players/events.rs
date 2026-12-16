@@ -5,7 +5,9 @@ use async_trait::async_trait;
 use kairo_core::Millis;
 use kairo_core::track::Track;
 use serde_json::json;
+use songbird::events::context_data::DisconnectReason;
 use songbird::events::{Event, EventContext, EventHandler};
+use songbird::model::CloseCode;
 use songbird::tracks::PlayMode;
 
 use super::GuildId;
@@ -116,13 +118,7 @@ impl EventHandler for DriverDisconnectHandler {
         };
         player.mark_disconnected();
         if let EventContext::DriverDisconnect(data) = ctx {
-            let (code, reason, by_remote) = match &data.reason {
-                Some(songbird::events::context_data::DisconnectReason::WsClosed(Some(code))) => {
-                    (*code as u16, format!("{code:?}"), true)
-                }
-                Some(other) => (1000, format!("{other:?}"), false),
-                None => (1000, String::from("disconnected"), false),
-            };
+            let (code, reason, by_remote) = disconnect_details(data.reason);
             let msg = json!({
                 "op": "event",
                 "type": "WebSocketClosedEvent",
@@ -134,8 +130,42 @@ impl EventHandler for DriverDisconnectHandler {
             .to_string();
             player.send_lifecycle(msg).await;
         }
-        player.connected.store(false, Ordering::Release);
         None
+    }
+}
+
+fn close_reason(code: CloseCode) -> &'static str {
+    match code {
+        CloseCode::UnknownOpcode => "Unknown opcode",
+        CloseCode::InvalidPayload => "Failed to decode payload",
+        CloseCode::NotAuthenticated => "Not authenticated",
+        CloseCode::AuthenticationFailed => "Authentication failed",
+        CloseCode::AlreadyAuthenticated => "Already authenticated",
+        CloseCode::SessionInvalid => "Session no longer valid",
+        CloseCode::SessionTimeout => "Session timeout",
+        CloseCode::ServerNotFound => "Server not found",
+        CloseCode::UnknownProtocol => "Unknown protocol",
+        CloseCode::Disconnected => "Disconnected",
+        CloseCode::VoiceServerCrash => "Voice server crashed",
+        CloseCode::UnknownEncryptionMode => "Unknown encryption mode",
+        CloseCode::DaveProtocolRequired => "DAVE protocol required",
+        CloseCode::BadRequest => "Bad request",
+        CloseCode::RateLimited => "Disconnected due to rate limit",
+        CloseCode::CallTerminated => "Call terminated",
+    }
+}
+
+fn disconnect_details(reason: Option<DisconnectReason>) -> (u16, &'static str, bool) {
+    match reason {
+        Some(DisconnectReason::WsClosed(Some(code))) => (code as u16, close_reason(code), true),
+        Some(DisconnectReason::WsClosed(None)) => (1006, "WebSocket connection closed", true),
+        Some(DisconnectReason::TimedOut) => (1006, "Voice connection timed out", true),
+        Some(DisconnectReason::Io) => (1006, "Voice connection I/O error", true),
+        Some(DisconnectReason::ProtocolViolation) => (1002, "Voice protocol violation", true),
+        Some(DisconnectReason::Internal) => (1011, "Internal voice driver error", false),
+        Some(DisconnectReason::AttemptDiscarded) => (1000, "Connection attempt superseded", false),
+        Some(DisconnectReason::Requested) | None => (1000, "Disconnected", false),
+        Some(_) => (1000, "Disconnected", false),
     }
 }
 
@@ -205,5 +235,39 @@ impl GuildPlayer {
             .to_string();
             self.send_lifecycle(payload).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disconnect_details_maps_close_codes_and_remote_failures() {
+        assert_eq!(
+            disconnect_details(Some(DisconnectReason::WsClosed(Some(CloseCode::SessionInvalid)))),
+            (4006, "Session no longer valid", true)
+        );
+        assert_eq!(
+            disconnect_details(Some(DisconnectReason::WsClosed(Some(CloseCode::Disconnected)))),
+            (4014, "Disconnected", true)
+        );
+        assert_eq!(
+            disconnect_details(Some(DisconnectReason::WsClosed(None))),
+            (1006, "WebSocket connection closed", true)
+        );
+        assert_eq!(
+            disconnect_details(Some(DisconnectReason::TimedOut)),
+            (1006, "Voice connection timed out", true)
+        );
+        assert_eq!(
+            disconnect_details(Some(DisconnectReason::Io)),
+            (1006, "Voice connection I/O error", true)
+        );
+        assert_eq!(
+            disconnect_details(Some(DisconnectReason::Requested)),
+            (1000, "Disconnected", false)
+        );
+        assert_eq!(disconnect_details(None), (1000, "Disconnected", false));
     }
 }
