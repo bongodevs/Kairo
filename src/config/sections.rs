@@ -1,54 +1,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+pub use kairo_sources::config::{AudioSourcesConfig, JioSaavnConfig, SourcesConfig};
 use serde::Deserialize;
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct SourcesConfig {
-    #[serde(default)]
-    pub providers: Vec<String>,
-    #[serde(default)]
-    pub jiosaavn: JioSaavnConfig,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct JioSaavnConfig {
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default)]
-    pub secret_key: Option<String>,
-    #[serde(default)]
-    pub endpoint: Option<String>,
-    #[serde(default = "default_artist_tracks")]
-    pub artist_top_tracks: usize,
-    #[serde(default = "default_true")]
-    pub mirror: bool,
-}
-
-impl Default for JioSaavnConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            secret_key: None,
-            endpoint: None,
-            artist_top_tracks: default_artist_tracks(),
-            mirror: true,
-        }
-    }
-}
-
-impl fmt::Debug for JioSaavnConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("JioSaavnConfig")
-            .field("enabled", &self.enabled)
-            .field("secret_key", &self.secret_key.as_ref().map(|_| "<redacted>"))
-            .field("endpoint", &self.endpoint)
-            .field("artist_top_tracks", &self.artist_top_tracks)
-            .field("mirror", &self.mirror)
-            .finish()
-    }
-}
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,23 +11,6 @@ pub struct CrossfadeConfig {
     pub enabled: bool,
     #[serde(default)]
     pub duration_ms: u64,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AudioSourcesConfig {
-    #[serde(default = "default_true")]
-    pub http: bool,
-    #[serde(default)]
-    pub local: bool,
-    #[serde(default = "default_true")]
-    pub jiosaavn: bool,
-}
-
-impl Default for AudioSourcesConfig {
-    fn default() -> Self {
-        Self { http: true, local: false, jiosaavn: true }
-    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -312,7 +249,4 @@ const fn default_max_file_size() -> LogSize {
 }
 const fn default_max_history() -> usize {
     30
-}
-const fn default_artist_tracks() -> usize {
-    20
 }

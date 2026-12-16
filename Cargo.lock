@@ -1826,7 +1826,7 @@ dependencies = [
  "getrandom 0.3.4",
  "kairo-audio",
  "kairo-core",
- "regex",
+ "kairo-sources",
  "reqwest 0.13.5",
  "rustls 0.23.46",
  "semver",
@@ -1853,6 +1853,7 @@ dependencies = [
  "kairo-core",
  "opus-rs",
  "rubato 5.0.1",
+ "songbird",
  "symphonia 0.6.1",
  "syom",
  "sysinfo",
@@ -1870,6 +1871,22 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "kairo-sources"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "des",
+ "kairo-core",
+ "regex",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "songbird",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

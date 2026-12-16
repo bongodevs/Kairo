@@ -9,11 +9,13 @@ mod opus_encode;
 mod fidelity;
 
 pub mod decode;
+pub mod filter_chain;
 pub mod filters;
 pub mod mix;
 pub mod opus;
 pub mod pcm;
 
+pub use filter_chain::KairoFilterChain;
 pub use filters::FilterError;
 pub use mix as volume;
 

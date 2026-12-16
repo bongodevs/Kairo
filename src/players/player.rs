@@ -4,10 +4,12 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use kairo_audio::KairoFilterChain;
 use kairo_core::Millis;
 use kairo_core::filters::Filters;
 use kairo_core::track::codec::TrackCodecs;
 use kairo_core::track::{Track, TrackSnapshot};
+use kairo_sources::SourceRegistry;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use songbird::Config as DriverConfig;
@@ -22,9 +24,7 @@ use super::events::{
     DriverDisconnectHandler, EndTimeWatchHandler, TrackEndHandler, TrackErrorHandler,
     encode_player_update,
 };
-use super::filter_chain::KairoFilterChain;
 use crate::session::SessionStore;
-use crate::sources::SourceRegistry;
 use crate::tracks::encode_snapshot;
 use crate::utils::locked;
 

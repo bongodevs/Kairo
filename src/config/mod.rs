@@ -1,11 +1,15 @@
 mod sections;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub use kairo_sources::config::{
+    FallbackPlaceholder, FallbackProvider, SourceConfigError as ConfigValidationError,
+    resolve_providers,
+};
 use serde::Deserialize;
 
 use self::sections::default_true;
@@ -135,32 +139,6 @@ impl EngineConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FallbackPlaceholder {
-    Isrc,
-    Query,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FallbackProvider {
-    pub source: String,
-    pub template: String,
-    pub placeholder: FallbackPlaceholder,
-}
-
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum ConfigValidationError {
-    #[error("jiosaavn secretKey must contain exactly 8 UTF-8 bytes")]
-    InvalidJioSaavnSecretKey,
-    #[error("jiosaavn endpoint must be an http or https URL without whitespace")]
-    InvalidJioSaavnEndpoint,
-    #[error("fallback provider {entry:?} must be source:template with %ISRC% or %QUERY%")]
-    InvalidProvider { entry: String },
-    #[error("fallback provider {entry:?} names unknown source {source_name:?}")]
-    UnknownProvider { entry: String, source_name: String },
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("failed to read config {path}: {source}")]
@@ -198,54 +176,8 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), ConfigValidationError> {
-        if let Some(key) = &self.sources.jiosaavn.secret_key
-            && key.len() != 8
-        {
-            return Err(ConfigValidationError::InvalidJioSaavnSecretKey);
-        }
-        if let Some(endpoint) = &self.sources.jiosaavn.endpoint
-            && (!(endpoint.starts_with("http://") || endpoint.starts_with("https://"))
-                || endpoint.chars().any(char::is_whitespace))
-        {
-            return Err(ConfigValidationError::InvalidJioSaavnEndpoint);
-        }
-        Ok(())
+        self.sources.validate()
     }
-}
-
-pub fn resolve_providers<'a>(
-    providers: &[String],
-    sources: impl IntoIterator<Item = &'a str>,
-) -> Result<Vec<FallbackProvider>, ConfigValidationError> {
-    let known: BTreeSet<&str> = sources.into_iter().collect();
-    let mut resolved = Vec::with_capacity(providers.len());
-    for entry in providers {
-        let Some((source, template)) = entry.split_once(':') else {
-            return Err(ConfigValidationError::InvalidProvider { entry: entry.clone() });
-        };
-        if source.is_empty() || template.is_empty() {
-            return Err(ConfigValidationError::InvalidProvider { entry: entry.clone() });
-        }
-        if !known.contains(source) {
-            return Err(ConfigValidationError::UnknownProvider {
-                entry: entry.clone(),
-                source_name: source.to_owned(),
-            });
-        }
-        let has_isrc = template.contains("%ISRC%");
-        let has_query = template.contains("%QUERY%");
-        let placeholder = match (has_isrc, has_query) {
-            (true, false) => FallbackPlaceholder::Isrc,
-            (false, true) => FallbackPlaceholder::Query,
-            _ => return Err(ConfigValidationError::InvalidProvider { entry: entry.clone() }),
-        };
-        resolved.push(FallbackProvider {
-            source: source.to_owned(),
-            template: template.to_owned(),
-            placeholder,
-        });
-    }
-    Ok(resolved)
 }
 
 fn default_address() -> String {

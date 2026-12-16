@@ -121,7 +121,7 @@ pub(crate) struct Artist {
     pub(crate) image: Option<String>,
 }
 
-pub(crate) struct JioSaavnCodec;
+pub struct JioSaavnCodec;
 
 impl SourceTrackCodec for JioSaavnCodec {
     fn source_name(&self) -> &str {

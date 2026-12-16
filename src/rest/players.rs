@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use kairo_core::track::Track;
+use kairo_sources::LoadOutcome;
 
 use super::ApiJson;
 use super::ApiQuery;
@@ -326,8 +327,8 @@ async fn load_or_decode_track(
         }
     } else if let Some(ident) = identifier {
         match state.sources.load(&ident).await {
-            crate::sources::LoadOutcome::Track(t) => t,
-            crate::sources::LoadOutcome::Search(mut list) => {
+            LoadOutcome::Track(t) => t,
+            LoadOutcome::Search(mut list) => {
                 if list.is_empty() {
                     return TrackAction::Error(
                         StatusCode::BAD_REQUEST,
@@ -336,7 +337,7 @@ async fn load_or_decode_track(
                 }
                 list.remove(0)
             }
-            crate::sources::LoadOutcome::Playlist(p) => match p.tracks().first() {
+            LoadOutcome::Playlist(p) => match p.tracks().first() {
                 Some(t) => t.make_clone(),
                 None => {
                     return TrackAction::Error(
@@ -345,10 +346,10 @@ async fn load_or_decode_track(
                     );
                 }
             },
-            crate::sources::LoadOutcome::Empty => {
+            LoadOutcome::Empty => {
                 return TrackAction::Error(StatusCode::BAD_REQUEST, String::from("No track found"));
             }
-            crate::sources::LoadOutcome::Error { message, .. } => {
+            LoadOutcome::Error { message, .. } => {
                 return TrackAction::Error(StatusCode::BAD_REQUEST, message);
             }
         }
