@@ -14,6 +14,7 @@ use super::ansi::{ACCENT, DIM, RESET};
 use crate::config::LoggingConfig;
 use crate::stats::CountingLayer;
 
+const TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 const APP_TARGETS: &[&str] = &["kairo", "kairo_core", "kairo_filter", "kairo_sources"];
 const DEFAULT_SUPPRESSIONS: &[(&str, &str)] = &[
     ("songbird", "warn"),
@@ -23,7 +24,7 @@ const DEFAULT_SUPPRESSIONS: &[(&str, &str)] = &[
 
 pub fn init(cfg: &LoggingConfig) {
     let fmt = Layer::default().with_writer(std::io::stdout).with_ansi(cfg.color).event_format(
-        KairoFormat { timer: ChronoLocal::new(String::from("%H:%M:%S")), ansi: cfg.color },
+        KairoFormat { timer: ChronoLocal::new(TIME_FORMAT.to_owned()), ansi: cfg.color },
     );
     let _ = tracing_subscriber::registry()
         .with(CountingLayer)
@@ -174,7 +175,7 @@ mod tests {
     fn formatter_prints_clean_message_first_without_span_dumps() {
         let buf = SharedBuf::default();
         let layer = Layer::default().with_writer(buf.clone()).event_format(KairoFormat {
-            timer: ChronoLocal::new(String::from("%H:%M:%S")),
+            timer: ChronoLocal::new(TIME_FORMAT.to_owned()),
             ansi: false,
         });
         let sub = tracing_subscriber::Registry::default().with(layer);
@@ -185,7 +186,12 @@ mod tests {
         });
 
         let line = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
-        assert!(line.contains(" INFO  [kairo::telemetry::logging::tests] listening  port=2333"));
+        let (ts, rest) = line.split_once(" INFO  ").expect("expected timestamp and INFO badge");
+        assert_eq!(ts.len(), "YYYY-MM-DD HH:MM:SS".len());
+        assert_eq!(ts.as_bytes()[4], b'-');
+        assert_eq!(ts.as_bytes()[7], b'-');
+        assert_eq!(ts.as_bytes()[10], b' ');
+        assert!(rest.starts_with("[kairo::telemetry::logging::tests] listening  port=2333"));
         assert!(!line.contains("giant_dump"));
         assert_eq!(line.lines().count(), 1);
     }
