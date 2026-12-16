@@ -5,4 +5,3 @@
 target/
 /config.local.toml
 /plugins/*
-/crates/songbird/
