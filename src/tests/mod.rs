@@ -13,7 +13,7 @@ use kairo_core::track::codec::{self, TrackCodecs};
 use kairo_core::track::{SourceData, TrackBuilder, TrackInfo};
 use kairo_core::{Millis, SourceReference};
 use kairo_filter::KairoFilterChain;
-use kairo_sources::jiosaavn::model::JioSaavnCodec;
+use kairo_sources::jiosaavn::JioSaavnCodec;
 use serde_json::{Map, Value, json};
 use songbird::driver::AudioFilter;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};

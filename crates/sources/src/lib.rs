@@ -2,35 +2,32 @@
 
 pub mod config;
 pub mod jiosaavn;
-mod probe;
 
-use std::path::Path;
+mod http;
+mod local;
+mod probe;
+mod source;
+
+use std::collections::HashMap;
 use std::time::Duration;
 
-use kairo_core::ExceptionSeverity;
+use kairo_core::track::Track;
 use kairo_core::track::codec::TrackCodecs;
-use kairo_core::track::{Playlist, Track};
-use songbird::input::{File as SongbirdFile, HttpClient, HttpRequest, Input};
+use songbird::input::Input;
 
 pub use self::config::{AudioSourcesConfig, JioSaavnConfig, SourceConfigError, SourcesConfig};
-use self::jiosaavn::JioSaavnSource;
-use self::jiosaavn::model::{JioSaavnCodec, SOURCE as JIOSAAVN_SOURCE};
-use self::probe::probe_input;
+use self::source::SourceBuilder;
+pub use self::source::{AudioSource, LoadOutcome, SourceContext};
 
-#[derive(Debug)]
-pub enum LoadOutcome {
-    Track(Track),
-    Playlist(Playlist),
-    Search(Vec<Track>),
-    Empty,
-    Error { message: String, severity: ExceptionSeverity, cause: String },
-}
+/// Registered built-in sources. Add new providers here to wire them automatically.
+const BUILTIN_SOURCES: &[(&str, SourceBuilder)] =
+    &[("http", http::build), ("local", local::build), ("jiosaavn", jiosaavn::build)];
 
+/// Registry managing all active `AudioSource` backends and their shared transport context.
 pub struct SourceRegistry {
-    http_enabled: bool,
-    local_enabled: bool,
-    jiosaavn: Option<JioSaavnSource>,
-    sb_http: HttpClient,
+    ctx: SourceContext,
+    sources: Vec<Box<dyn AudioSource>>,
+    by_name: HashMap<&'static str, usize>,
 }
 
 impl SourceRegistry {
@@ -41,52 +38,47 @@ impl SourceRegistry {
         codecs: &mut TrackCodecs,
     ) -> Result<Self, SourceConfigError> {
         sources_config.validate()?;
-        let jiosaavn = enabled
-            .jiosaavn
-            .then(|| JioSaavnSource::from_config(&sources_config.jiosaavn, timeout))
-            .flatten();
-        if jiosaavn.is_some() {
-            let _ = codecs.register(JioSaavnCodec);
+        let mut registry = Self {
+            ctx: SourceContext::new(timeout),
+            sources: Vec::with_capacity(BUILTIN_SOURCES.len()),
+            by_name: HashMap::with_capacity(BUILTIN_SOURCES.len()),
+        };
+        for &(name, build) in BUILTIN_SOURCES {
+            if enabled.is_enabled(name)
+                && let Some(source) = build(sources_config, &registry.ctx)
+            {
+                registry.register(source, codecs);
+            }
         }
-        let sb_http = HttpClient::with_timeout(timeout).unwrap_or_default();
-        Ok(Self { http_enabled: enabled.http, local_enabled: enabled.local, jiosaavn, sb_http })
+        Ok(registry)
+    }
+
+    /// Registers or replaces a custom `AudioSource` at runtime (useful for extensions and tests).
+    pub fn register(&mut self, source: Box<dyn AudioSource>, codecs: &mut TrackCodecs) {
+        source.register_codec(codecs);
+        let name = source.name();
+        if let Some(&idx) = self.by_name.get(name) {
+            self.sources[idx] = source;
+        } else {
+            self.by_name.insert(name, self.sources.len());
+            self.sources.push(source);
+        }
     }
 
     #[must_use]
     pub fn source_names(&self) -> Vec<String> {
-        [
-            (self.http_enabled, "http"),
-            (self.local_enabled, "local"),
-            (self.jiosaavn.is_some(), JIOSAAVN_SOURCE),
-        ]
-        .into_iter()
-        .filter(|&(enabled, _)| enabled)
-        .map(|(_, name)| String::from(name))
-        .collect()
+        self.sources.iter().map(|source| source.name().to_owned()).collect()
     }
 
     pub async fn load(&self, identifier: &str) -> LoadOutcome {
-        if let Some(js) = &self.jiosaavn
-            && JioSaavnSource::matches(identifier)
-        {
-            return js.load(identifier).await;
-        }
-        if self.http_enabled
-            && (identifier.starts_with("http://") || identifier.starts_with("https://"))
-        {
-            return probe_input(self.http_input(identifier), "http", identifier, Some(identifier))
-                .await;
-        }
-        if self.local_enabled {
-            let path = identifier.strip_prefix("file://").unwrap_or(identifier);
-            if Path::new(path).is_file() {
-                return probe_input(
-                    SongbirdFile::new(std::path::PathBuf::from(path)).into(),
-                    "local",
-                    path,
-                    None,
-                )
-                .await;
+        // Specific providers run first so catch-all HTTP/local handlers cannot shadow URLs.
+        for catch_all in [false, true] {
+            if let Some(source) = self
+                .sources
+                .iter()
+                .find(|s| s.is_catch_all() == catch_all && s.can_handle(identifier))
+            {
+                return source.load(identifier, &self.ctx).await;
             }
         }
         LoadOutcome::Empty
@@ -94,31 +86,91 @@ impl SourceRegistry {
 
     pub async fn open_input(&self, track: &Track) -> Result<Input, String> {
         let info = track.info().ok_or_else(|| String::from("track is unresolved"))?;
-        match info.source_name.as_str() {
-            "http" if self.http_enabled => {
-                Ok(self.http_input(info.uri.as_deref().unwrap_or(&info.identifier)))
-            }
-            "http" => Err(String::from("http source is disabled")),
-            "local" if self.local_enabled => Ok(SongbirdFile::new(info.identifier.clone()).into()),
-            "local" => Err(String::from("local source is disabled")),
-            JIOSAAVN_SOURCE => {
-                let js = self
-                    .jiosaavn
-                    .as_ref()
-                    .ok_or_else(|| String::from("jiosaavn source is disabled"))?;
-                let url = js.open_url(track).await?;
-                Ok(self.http_input(&url))
-            }
-            source_name => Err(format!("unknown source: {source_name}")),
+        if let Some(&idx) = self.by_name.get(info.source_name.as_str()) {
+            return self.sources[idx].open(track, &self.ctx).await;
+        }
+        if BUILTIN_SOURCES.iter().any(|&(name, _)| name == info.source_name) {
+            Err(format!("{} source is disabled", info.source_name))
+        } else {
+            Err(format!("unknown source: {}", info.source_name))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use async_trait::async_trait;
+    use kairo_core::track::{TrackBuilder, TrackInfo};
+    use kairo_core::{Millis, SourceReference};
+
+    use super::*;
+
+    struct CustomMockSource;
+
+    #[async_trait]
+    impl AudioSource for CustomMockSource {
+        fn name(&self) -> &'static str {
+            "mocksrc"
+        }
+
+        fn can_handle(&self, identifier: &str) -> bool {
+            identifier.starts_with("https://mock.test/") || identifier.starts_with("mock:")
+        }
+
+        async fn load(&self, identifier: &str, _ctx: &SourceContext) -> LoadOutcome {
+            let info = TrackInfo {
+                identifier: identifier.to_owned(),
+                is_seekable: true,
+                author: String::from("Tester"),
+                length: Some(Millis::new(10_000)),
+                is_stream: false,
+                title: String::from("Mock Track"),
+                uri: Some(identifier.to_owned()),
+                source_name: String::from(self.name()),
+                artwork_url: None,
+                isrc: None,
+            };
+            LoadOutcome::Track(
+                TrackBuilder::new(SourceReference::with_title(identifier, "Mock Track"), info)
+                    .build(),
+            )
+        }
+
+        async fn open(&self, _track: &Track, _ctx: &SourceContext) -> Result<Input, String> {
+            Err(String::from("mock opened"))
         }
     }
 
-    fn http_input(&self, url: &str) -> Input {
-        HttpRequest::with_client_headers(
-            &self.sb_http,
-            url.to_owned(),
-            std::iter::empty::<(&str, &str)>(),
+    fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut fut = std::pin::pin!(fut);
+        loop {
+            if let std::task::Poll::Ready(out) = fut.as_mut().poll(&mut cx) {
+                return out;
+            }
+        }
+    }
+
+    #[test]
+    fn custom_https_source_takes_priority_over_catch_all_http() {
+        let mut codecs = TrackCodecs::new();
+        let mut registry = SourceRegistry::new(
+            &AudioSourcesConfig::default(),
+            &SourcesConfig::default(),
+            Duration::from_secs(2),
+            &mut codecs,
         )
-        .into()
+        .unwrap();
+        registry.register(Box::new(CustomMockSource), &mut codecs);
+
+        assert_eq!(registry.source_names(), vec!["http", "jiosaavn", "mocksrc"]);
+        let LoadOutcome::Track(track) = block_on(registry.load("https://mock.test/song/1")) else {
+            panic!("expected custom source match over catch-all http");
+        };
+        assert_eq!(track.info().unwrap().source_name, "mocksrc");
+        let Err(err) = block_on(registry.open_input(&track)) else {
+            panic!("expected mock error");
+        };
+        assert_eq!(err, "mock opened");
     }
 }
