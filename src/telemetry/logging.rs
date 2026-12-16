@@ -1,43 +1,35 @@
-use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::fmt as stdfmt;
+use std::fmt::Write as _;
 
-use tracing_appender::non_blocking::WorkerGuard;
-use tracing_subscriber::fmt::MakeWriter;
-use tracing_subscriber::fmt::time::ChronoLocal;
+use tracing::field::{Field, Visit};
+use tracing::{Event, Level, Subscriber};
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::fmt::format::{FormatEvent, FormatFields, Writer};
+use tracing_subscriber::fmt::time::{ChronoLocal, FormatTime};
+use tracing_subscriber::fmt::{FmtContext, Layer};
 use tracing_subscriber::prelude::*;
-use tracing_subscriber::{EnvFilter, Layer, Registry, fmt};
+use tracing_subscriber::registry::LookupSpan;
 
-use crate::config::{LogFileConfig, LogFormat, LoggingConfig};
+use super::ansi::{ACCENT, DIM, RESET};
+use crate::config::LoggingConfig;
 use crate::stats::CountingLayer;
 
-const TIME_FORMAT: &str = "%H:%M:%S";
-const LOG_FILE_NAME: &str = "kairo.log";
+const APP_TARGETS: &[&str] = &["kairo", "kairo_core", "kairo_filter", "kairo_sources"];
+const DEFAULT_SUPPRESSIONS: &[(&str, &str)] = &[
+    ("songbird", "warn"),
+    ("symphonia_format_isomp4::demuxer", "error"),
+    ("symphonia_core::formats::probe", "error"),
+];
 
-const APP_TARGETS: &[&str] = &["kairo", "kairo_core", "kairo_filter", "kairo_sources", "songbird"];
-const DEFAULT_SUPPRESSIONS: &[(&str, &str)] =
-    &[("symphonia_format_isomp4::demuxer", "error"), ("symphonia_core::formats::probe", "error")];
-
-pub fn init(cfg: &LoggingConfig) -> Option<WorkerGuard> {
-    let mut layers: Vec<Box<dyn Layer<Registry> + Send + Sync>> = Vec::new();
-    layers.push(Box::new(CountingLayer));
-    layers.push(fmt_layer(cfg, cfg.color, std::io::stdout));
-
-    let guard = cfg.file.as_ref().and_then(|file| match make_writer(file) {
-        Ok(writer) => {
-            let (writer, guard) = tracing_appender::non_blocking(writer);
-            layers.push(fmt_layer(cfg, false, writer));
-            Some(guard)
-        }
-        Err(error) => {
-            eprintln!("could not open log file in {}: {error}", file.path);
-            None
-        }
-    });
-
-    let _ = tracing_subscriber::registry().with(layers).with(build_filter(cfg)).try_init();
-    guard
+pub fn init(cfg: &LoggingConfig) {
+    let fmt = Layer::default().with_writer(std::io::stdout).with_ansi(cfg.color).event_format(
+        KairoFormat { timer: ChronoLocal::new(String::from("%H:%M:%S")), ansi: cfg.color },
+    );
+    let _ = tracing_subscriber::registry()
+        .with(CountingLayer)
+        .with(fmt)
+        .with(build_filter(cfg))
+        .try_init();
 }
 
 fn build_filter(cfg: &LoggingConfig) -> EnvFilter {
@@ -53,137 +45,148 @@ fn build_filter(cfg: &LoggingConfig) -> EnvFilter {
     if verbose {
         for target in APP_TARGETS {
             if !cfg.levels.keys().any(|key| target.starts_with(key.as_str())) {
-                push(&mut directives, target, &cfg.level);
+                let _ = write!(directives, ",{target}={}", cfg.level);
             }
         }
     }
     for (target, level) in &cfg.levels {
-        push(&mut directives, target, level);
+        let _ = write!(directives, ",{target}={level}");
     }
     for (target, level) in DEFAULT_SUPPRESSIONS {
         if !cfg.levels.keys().any(|k| target.starts_with(k.as_str()) || k.starts_with(target)) {
-            push(&mut directives, target, level);
+            let _ = write!(directives, ",{target}={level}");
         }
     }
     EnvFilter::builder().parse_lossy(directives)
 }
 
-fn push(directives: &mut String, target: &str, level: &str) {
-    directives.push(',');
-    directives.push_str(target);
-    directives.push('=');
-    directives.push_str(level);
-}
-
-fn fmt_layer<W>(
-    cfg: &LoggingConfig,
+struct KairoFormat {
+    timer: ChronoLocal,
     ansi: bool,
-    writer: W,
-) -> Box<dyn Layer<Registry> + Send + Sync>
+}
+
+impl<S, N> FormatEvent<S, N> for KairoFormat
 where
-    W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
+    S: Subscriber + for<'a> LookupSpan<'a>,
+    N: for<'a> FormatFields<'a> + 'static,
 {
-    let timer = ChronoLocal::new(TIME_FORMAT.to_owned());
-    let base = fmt::layer().with_writer(writer).with_ansi(ansi).with_target(cfg.show_target);
-
-    match cfg.format {
-        LogFormat::Compact => {
-            let l = base.compact();
-            if cfg.timestamps { l.with_timer(timer).boxed() } else { l.without_time().boxed() }
+    fn format_event(
+        &self,
+        _ctx: &FmtContext<'_, S, N>,
+        mut writer: Writer<'_>,
+        event: &Event<'_>,
+    ) -> stdfmt::Result {
+        if self.ansi {
+            write!(writer, "{DIM}")?;
         }
-        LogFormat::Pretty => {
-            let l = base.pretty();
-            if cfg.timestamps { l.with_timer(timer).boxed() } else { l.without_time().boxed() }
+        self.timer.format_time(&mut writer)?;
+        if self.ansi {
+            write!(writer, "{RESET}")?;
         }
-        LogFormat::Json => {
-            let l = base.json();
-            if cfg.timestamps { l.with_timer(timer).boxed() } else { l.without_time().boxed() }
+
+        let meta = event.metadata();
+        let (lvl, color) = match *meta.level() {
+            Level::ERROR => ("ERROR", "\x1b[31m"),
+            Level::WARN => ("WARN ", "\x1b[33m"),
+            Level::INFO => ("INFO ", "\x1b[32m"),
+            Level::DEBUG => ("DEBUG", "\x1b[34m"),
+            Level::TRACE => ("TRACE", "\x1b[35m"),
+        };
+        if self.ansi {
+            write!(writer, " {color}{lvl}{RESET} {ACCENT}[{}]{RESET} ", meta.target())?;
+        } else {
+            write!(writer, " {lvl} [{}] ", meta.target())?;
         }
-    }
-}
 
-fn make_writer(file: &LogFileConfig) -> io::Result<SizeRotatingWriter> {
-    let directory = Path::new(&file.path);
-    std::fs::create_dir_all(directory)?;
-    SizeRotatingWriter::open(directory.join(LOG_FILE_NAME), file.max_file_size.0, file.max_history)
-}
-
-struct SizeRotatingWriter {
-    state: Mutex<RotatingState>,
-}
-
-struct RotatingState {
-    path: PathBuf,
-    file: File,
-    size: u64,
-    max_size: u64,
-    max_history: usize,
-}
-
-impl SizeRotatingWriter {
-    fn open(path: PathBuf, max_size: u64, max_history: usize) -> io::Result<Self> {
-        if let Some(directory) = path.parent() {
-            std::fs::create_dir_all(directory)?;
-        }
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
-        let size = file.metadata()?.len();
-        let writer =
-            Self { state: Mutex::new(RotatingState { path, file, size, max_size, max_history }) };
-        if max_size != 0 && size >= max_size {
-            writer.state().rotate()?;
-        }
-        Ok(writer)
-    }
-
-    fn state(&self) -> MutexGuard<'_, RotatingState> {
-        self.state.lock().unwrap_or_else(|poison| poison.into_inner())
-    }
-}
-
-impl Write for SizeRotatingWriter {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let mut state = self.state();
-        if state.max_size != 0
-            && state.size != 0
-            && state.size.saturating_add(bytes.len() as u64) > state.max_size
-        {
-            state.rotate()?;
-        }
-        let written = state.file.write(bytes)?;
-        state.size = state.size.saturating_add(written as u64);
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.state().file.flush()
-    }
-}
-
-impl RotatingState {
-    fn rotate(&mut self) -> io::Result<()> {
-        self.file.flush()?;
-        if self.max_history == 0 {
-            self.file =
-                OpenOptions::new().write(true).truncate(true).create(true).open(&self.path)?;
-            self.size = 0;
-            return Ok(());
-        }
-        let _ = std::fs::remove_file(numbered(&self.path, self.max_history));
-        for index in (1..self.max_history).rev() {
-            let from = numbered(&self.path, index);
-            if from.exists() {
-                std::fs::rename(from, numbered(&self.path, index + 1))?;
+        let mut visitor = FieldVisitor::default();
+        event.record(&mut visitor);
+        writer.write_str(&visitor.message)?;
+        if !visitor.fields.is_empty() {
+            if self.ansi {
+                write!(writer, "  {DIM}{}{RESET}", visitor.fields)?;
+            } else {
+                write!(writer, "  {}", visitor.fields)?;
             }
         }
-        std::fs::rename(&self.path, numbered(&self.path, 1))?;
-        self.file = OpenOptions::new().create(true).append(true).open(&self.path)?;
-        self.size = 0;
-        Ok(())
+        writeln!(writer)
     }
 }
 
-fn numbered(path: &Path, index: usize) -> PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(format!(".{index}"));
-    PathBuf::from(name)
+#[derive(Default)]
+struct FieldVisitor {
+    message: String,
+    fields: String,
+}
+
+impl FieldVisitor {
+    fn push_field(&mut self, name: &str, value: stdfmt::Arguments<'_>) {
+        if name == "message" {
+            let _ = write!(self.message, "{value}");
+            return;
+        }
+        if !self.fields.is_empty() {
+            self.fields.push_str("  ");
+        }
+        let _ = write!(self.fields, "{name}={value}");
+    }
+}
+
+impl Visit for FieldVisitor {
+    fn record_debug(&mut self, field: &Field, value: &dyn stdfmt::Debug) {
+        self.push_field(field.name(), format_args!("{value:?}"));
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.push_field(field.name(), format_args!("{value}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, Write};
+    use std::sync::{Arc, Mutex};
+
+    use tracing_subscriber::fmt::MakeWriter;
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for SharedBuf {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for SharedBuf {
+        type Writer = SharedBuf;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    #[test]
+    fn formatter_prints_clean_message_first_without_span_dumps() {
+        let buf = SharedBuf::default();
+        let layer = Layer::default().with_writer(buf.clone()).event_format(KairoFormat {
+            timer: ChronoLocal::new(String::from("%H:%M:%S")),
+            ansi: false,
+        });
+        let sub = tracing_subscriber::Registry::default().with(layer);
+        tracing::subscriber::with_default(sub, || {
+            let span = tracing::info_span!("runner", config = "Config { giant_dump: true }");
+            let _enter = span.enter();
+            tracing::info!(port = 2333, "listening");
+        });
+
+        let line = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        assert!(line.contains(" INFO  [kairo::telemetry::logging::tests] listening  port=2333"));
+        assert!(!line.contains("giant_dump"));
+        assert_eq!(line.lines().count(), 1);
+    }
 }

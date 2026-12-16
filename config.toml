@@ -70,22 +70,14 @@ endpoint = "/metrics"
 
 [logging]
 # `debug`/`trace` apply to Kairo's own crates; third-party crates stay at `info` unless named
-# under `[logging.levels]`, so HTTP, TLS, codec and MLS internals do not flood the console.
+# under `[logging.levels]`, so HTTP, TLS, codec and voice internals do not flood the console.
 level = "debug"
-format = "compact"
-timestamps = true
-showTarget = true # prefix each line with the module target
 color = true
 banner = true
 
 # [logging.levels] # reopen a target. Quote targets containing `::`.
+# songbird = "debug"
 # reqwest = "debug"
-# "reqwest::connect" = "debug"
-
-# [logging.file] # also write to <path>/kairo.log; stdout always stays on
-# path = "./logs/"
-# maxFileSize = "1GB" # bytes, or KB/MB/GB; 0 keeps one growing file
-# maxHistory = 30     # rotated files kept as kairo.log.1, .2, ...
 
 [logging.request] # one line per HTTP request, shaped like the reference filter
 enabled = true

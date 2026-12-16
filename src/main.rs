@@ -11,7 +11,7 @@ async fn main() -> anyhow::Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let path = config_path();
     let (config, used_defaults) = load_config(&path)?;
-    let _logging_guard = kairo::telemetry::init(&config.logging);
+    kairo::telemetry::init(&config.logging);
     kairo::telemetry::banner::print(&config.logging);
     if !used_defaults {
         tracing::info!(

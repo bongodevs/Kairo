@@ -1,7 +1,7 @@
 use semver::Version;
 use serde::Deserialize;
 
-use crate::config::{LogFormat, LoggingConfig};
+use crate::config::LoggingConfig;
 use crate::telemetry::ansi::{ACCENT, BOLD, DIM, RESET};
 
 const RELEASES_API: &str = "https://api.github.com/repos/bongodevs/Kairo/releases/latest";
@@ -34,11 +34,6 @@ pub async fn check(logging: &LoggingConfig, mut shutdown: tokio::sync::watch::Re
 }
 
 fn announce(logging: &LoggingConfig, current: &Version, latest: &Version) {
-    if logging.format == LogFormat::Json {
-        tracing::warn!(%current, %latest, "a new Kairo release is available");
-        return;
-    }
-
     let (accent, bold, dim, reset) =
         if logging.color { (ACCENT, BOLD, DIM, RESET) } else { ("", "", "", "") };
 
