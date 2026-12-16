@@ -101,6 +101,19 @@ gapless = false
     assert_eq!(opts.manual_duration_ms, 1_500);
     assert!(!opts.gapless);
     assert!((opts.curve.ease(0.5).powi(2) + opts.curve.ease_out(0.5).powi(2) - 1.0).abs() < 1e-6);
+
+    // When durationMs is configured without manualDurationMs, manual transitions inherit durationMs.
+    let synced: Config = toml::from_str(
+        r#"
+[crossfade]
+enable = true
+durationMs = 10000
+"#,
+    )
+    .unwrap();
+    let synced_opts = synced.crossfade.to_engine().expect("crossfade enabled");
+    assert_eq!(synced_opts.duration_ms, 10_000);
+    assert_eq!(synced_opts.manual_duration_ms, 10_000);
 }
 
 #[test]

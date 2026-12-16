@@ -8,19 +8,46 @@ use serde::Deserialize;
 pub use crate::players::settings::CrossfadeCurve;
 use crate::players::settings::{
     default_crossfade_duration_ms, default_manual_crossfade_duration_ms,
+    resolve_crossfade_durations,
 };
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawCrossfadeConfig {
+    #[serde(default, alias = "enabled")]
+    enable: bool,
+    #[serde(default)]
+    duration_ms: Option<u64>,
+    #[serde(default)]
+    manual_duration_ms: Option<u64>,
+    #[serde(default)]
+    curve: CrossfadeCurve,
+    #[serde(default = "default_true")]
+    gapless: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct CrossfadeConfig {
-    #[serde(alias = "enabled")]
     pub enable: bool,
-    #[serde(default = "default_crossfade_duration_ms")]
     pub duration_ms: u64,
-    #[serde(default = "default_manual_crossfade_duration_ms")]
     pub manual_duration_ms: u64,
     pub curve: CrossfadeCurve,
     pub gapless: bool,
+}
+
+impl<'de> Deserialize<'de> for CrossfadeConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = RawCrossfadeConfig::deserialize(deserializer)?;
+        let (duration_ms, manual_duration_ms) =
+            resolve_crossfade_durations(raw.enable, raw.duration_ms, raw.manual_duration_ms);
+        Ok(Self {
+            enable: raw.enable,
+            duration_ms,
+            manual_duration_ms,
+            curve: raw.curve,
+            gapless: raw.gapless,
+        })
+    }
 }
 
 impl Default for CrossfadeConfig {

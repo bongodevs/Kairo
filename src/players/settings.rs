@@ -98,17 +98,61 @@ impl CrossfadeCurve {
     }
 }
 
+pub(crate) fn resolve_crossfade_durations(
+    enable: bool,
+    duration_ms: Option<u64>,
+    manual_duration_ms: Option<u64>,
+) -> (u64, u64) {
+    let duration = duration_ms.unwrap_or_else(default_crossfade_duration_ms);
+    let manual = manual_duration_ms.unwrap_or_else(|| {
+        if enable && duration_ms.is_some() {
+            duration
+        } else {
+            default_manual_crossfade_duration_ms()
+        }
+    });
+    (duration, manual)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawCrossfadeSettings {
+    #[serde(default, alias = "enabled")]
+    enable: bool,
+    #[serde(default)]
+    duration_ms: Option<u64>,
+    #[serde(default)]
+    manual_duration_ms: Option<u64>,
+    #[serde(default)]
+    curve: CrossfadeCurve,
+    #[serde(default)]
+    gapless: bool,
+}
+
 /// Per-player transition settings (`crossfade` on player PATCH/GET).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct CrossfadeSettings {
     pub(crate) enable: bool,
-    #[serde(default = "default_crossfade_duration_ms")]
     pub(crate) duration_ms: u64,
-    #[serde(default = "default_manual_crossfade_duration_ms")]
     pub(crate) manual_duration_ms: u64,
     pub(crate) curve: CrossfadeCurve,
     pub(crate) gapless: bool,
+}
+
+impl<'de> Deserialize<'de> for CrossfadeSettings {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = RawCrossfadeSettings::deserialize(deserializer)?;
+        let (duration_ms, manual_duration_ms) =
+            resolve_crossfade_durations(raw.enable, raw.duration_ms, raw.manual_duration_ms);
+        Ok(Self {
+            enable: raw.enable,
+            duration_ms,
+            manual_duration_ms,
+            curve: raw.curve,
+            gapless: raw.gapless,
+        })
+    }
 }
 
 impl Default for CrossfadeSettings {
