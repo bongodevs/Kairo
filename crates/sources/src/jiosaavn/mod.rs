@@ -1,4 +1,6 @@
-pub(crate) mod model;
+pub mod model;
+#[cfg(test)]
+mod model_tests;
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -10,7 +12,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use self::model::{ApiResponse, MAX_TRACKS, MediaResponse};
-use super::LoadOutcome;
+use crate::LoadOutcome;
 use crate::config::JioSaavnConfig;
 
 const DEFAULT_ENDPOINT: &str = "https://www.jiosaavn.com/api.php";
@@ -31,7 +33,7 @@ pub(crate) enum JioSaavnOpen {
     Mirror { title: String, author: String, isrc: Option<String> },
 }
 
-pub(crate) struct JioSaavnSource {
+pub struct JioSaavnSource {
     client: reqwest::Client,
     endpoint: String,
     secret_key: Option<[u8; 8]>,
@@ -40,7 +42,7 @@ pub(crate) struct JioSaavnSource {
 }
 
 impl JioSaavnSource {
-    pub(crate) fn from_config(cfg: &JioSaavnConfig, timeout: Duration) -> Option<Self> {
+    pub fn from_config(cfg: &JioSaavnConfig, timeout: Duration) -> Option<Self> {
         if !cfg.enabled {
             return None;
         }
@@ -109,7 +111,7 @@ impl JioSaavnSource {
         Err(String::from("direct URL lookup required"))
     }
 
-    pub(crate) async fn resolve_direct_url(&self, identifier: &str) -> Result<String, String> {
+    pub async fn resolve_direct_url(&self, identifier: &str) -> Result<String, String> {
         let key = self.secret_key.as_ref().ok_or_else(|| {
             String::from("JioSaavn secretKey is not configured for direct stream decryption")
         })?;

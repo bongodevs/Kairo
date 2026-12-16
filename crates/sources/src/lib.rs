@@ -1,6 +1,10 @@
-pub(crate) mod jiosaavn;
+#![forbid(unsafe_code)]
+
+pub mod config;
+pub mod jiosaavn;
 
 use std::path::Path;
+use std::time::Duration;
 
 use kairo_core::track::codec::TrackCodecs;
 use kairo_core::track::{
@@ -10,12 +14,15 @@ use kairo_core::{ExceptionSeverity, Millis, SourceReference};
 use songbird::input::codecs::{get_codec_registry, get_probe};
 use songbird::input::{File as SongbirdFile, HttpClient, HttpRequest, Input, LiveInput};
 
+pub use self::config::{
+    AudioSourcesConfig, FallbackPlaceholder, FallbackProvider, JioSaavnConfig, SourceConfigError,
+    SourcesConfig, resolve_providers,
+};
 use self::jiosaavn::model::JioSaavnCodec;
 use self::jiosaavn::{JioSaavnOpen, JioSaavnSource};
-use crate::config::{Config, FallbackPlaceholder, FallbackProvider};
 
 #[derive(Debug)]
-pub(crate) enum LoadOutcome {
+pub enum LoadOutcome {
     Track(Track),
     Playlist(Playlist),
     Search(Vec<Track>),
@@ -23,7 +30,7 @@ pub(crate) enum LoadOutcome {
     Error { message: String, severity: ExceptionSeverity, cause: String },
 }
 
-pub(crate) struct SourceRegistry {
+pub struct SourceRegistry {
     http_enabled: bool,
     local_enabled: bool,
     jiosaavn: Option<JioSaavnSource>,
@@ -32,31 +39,47 @@ pub(crate) struct SourceRegistry {
 }
 
 impl SourceRegistry {
-    pub(crate) fn new(
-        config: &Config,
+    pub fn new(
+        enabled: &AudioSourcesConfig,
+        sources_config: &SourcesConfig,
+        timeout: Duration,
         codecs: &mut TrackCodecs,
-        fallbacks: Vec<FallbackProvider>,
-    ) -> Self {
-        let timeout = config.lavalink.server.voice_connect_timeout();
-        let sb_http = HttpClient::with_timeout(timeout).unwrap_or_default();
-        let jiosaavn = if config.lavalink.server.sources.jiosaavn {
-            JioSaavnSource::from_config(&config.sources.jiosaavn, timeout)
+    ) -> Result<Self, SourceConfigError> {
+        sources_config.validate()?;
+        let jiosaavn = if enabled.jiosaavn {
+            JioSaavnSource::from_config(&sources_config.jiosaavn, timeout)
         } else {
             None
         };
         if jiosaavn.is_some() {
             let _ = codecs.register(JioSaavnCodec);
         }
-        Self {
-            http_enabled: config.lavalink.server.sources.http,
-            local_enabled: config.lavalink.server.sources.local,
+
+        let mut available_sources = Vec::new();
+        if enabled.http {
+            available_sources.push("http");
+        }
+        if enabled.local {
+            available_sources.push("local");
+        }
+        if jiosaavn.is_some() {
+            available_sources.push(jiosaavn::model::SOURCE);
+        }
+
+        let fallbacks = resolve_providers(&sources_config.providers, available_sources)?;
+        let sb_http = HttpClient::with_timeout(timeout).unwrap_or_default();
+
+        Ok(Self {
+            http_enabled: enabled.http,
+            local_enabled: enabled.local,
             jiosaavn,
             sb_http,
             fallbacks,
-        }
+        })
     }
 
-    pub(crate) fn source_names(&self) -> Vec<String> {
+    #[must_use]
+    pub fn source_names(&self) -> Vec<String> {
         let mut names = Vec::new();
         if self.http_enabled {
             names.push(String::from("http"));
@@ -70,7 +93,7 @@ impl SourceRegistry {
         names
     }
 
-    pub(crate) async fn load(&self, identifier: &str) -> LoadOutcome {
+    pub async fn load(&self, identifier: &str) -> LoadOutcome {
         if let Some(js) = &self.jiosaavn
             && JioSaavnSource::matches(identifier)
         {
@@ -93,7 +116,7 @@ impl SourceRegistry {
         LoadOutcome::Empty
     }
 
-    pub(crate) async fn open_input(&self, track: &Track) -> Result<Input, String> {
+    pub async fn open_input(&self, track: &Track) -> Result<Input, String> {
         self.open_track_input(track, true).await
     }
 

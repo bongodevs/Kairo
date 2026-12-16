@@ -9,17 +9,17 @@ use axum::http::StatusCode;
 use axum::middleware;
 use axum::routing::{get, patch, post};
 use kairo_core::track::codec::TrackCodecs;
+use kairo_sources::SourceRegistry;
 use songbird::driver::{Bitrate, Scheduler};
 use tokio::net::TcpListener;
 
-use crate::config::{Config, RequestLoggingConfig, resolve_providers};
+use crate::config::{Config, RequestLoggingConfig};
 use crate::error::error_middleware;
 use crate::players::FilterPolicy;
 use crate::players::player::build_scheduler;
 use crate::rest::{api_version_header, auth_middleware, players, request_log_middleware, routes};
 use crate::route_planner::RoutePlanner;
 use crate::session::SessionStore;
-use crate::sources::SourceRegistry;
 use crate::stats::{CpuSampler, SearchMetrics};
 use crate::ws;
 
@@ -51,18 +51,12 @@ impl AppState {
         let _ = rustls::crypto::ring::default_provider().install_default();
         config.validate()?;
         let mut codecs = TrackCodecs::new();
-        let mut available_sources = Vec::new();
-        if config.lavalink.server.sources.http {
-            available_sources.push("http");
-        }
-        if config.lavalink.server.sources.local {
-            available_sources.push("local");
-        }
-        if config.jiosaavn_enabled() {
-            available_sources.push("jiosaavn");
-        }
-        let fallbacks = resolve_providers(&config.sources.providers, available_sources)?;
-        let sources = Arc::new(SourceRegistry::new(config, &mut codecs, fallbacks));
+        let sources = Arc::new(SourceRegistry::new(
+            &config.lavalink.server.sources,
+            &config.sources,
+            config.lavalink.server.voice_connect_timeout(),
+            &mut codecs,
+        )?);
         let route_planner =
             RoutePlanner::build(config.lavalink.server.ratelimit.as_ref())?.map(Arc::new);
 

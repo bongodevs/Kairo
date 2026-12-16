@@ -11,6 +11,7 @@ workspace = true
 kairo-core = { path = "../core" }
 opus-rs.workspace = true
 rubato.workspace = true
+songbird = { path = "../songbird", default-features = false, features = ["driver"] }
 syom.workspace = true
 symphonia.workspace = true
 thiserror.workspace = true

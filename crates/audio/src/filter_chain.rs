@@ -1,14 +1,14 @@
 use std::collections::VecDeque;
 
-use kairo_audio::CHANNELS;
-use kairo_audio::filters::{
+use crate::CHANNELS;
+use crate::filters::{
     ChannelMix, CutoffLowPass, Distortion, Echo, Equalizer, FilterError, FilterVolume, Filters,
     HighPass, Karaoke, LowPass, Normalization, Rotation, Timescale, Tremolo, Vibrato,
 };
 use songbird::driver::AudioFilter;
 
 /// Pure-Rust DSP chain implementing [`AudioFilter`] for Songbird's mixer.
-pub(crate) struct KairoFilterChain {
+pub struct KairoFilterChain {
     high_pass: Option<HighPass>,
     cutoff_low_pass: Option<CutoffLowPass>,
     normalization: Option<Normalization>,
@@ -28,7 +28,7 @@ pub(crate) struct KairoFilterChain {
 }
 
 impl KairoFilterChain {
-    pub(crate) fn new(config: Filters) -> Result<Self, FilterError> {
+    pub fn new(config: Filters) -> Result<Self, FilterError> {
         config.validate()?;
         Ok(Self {
             high_pass: config.high_pass.filter(|c| c.is_enabled()).map(HighPass::new),

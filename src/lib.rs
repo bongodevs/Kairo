@@ -9,7 +9,6 @@ mod players;
 mod rest;
 mod route_planner;
 mod session;
-mod sources;
 mod stats;
 mod tracks;
 mod utils;
