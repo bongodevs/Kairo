@@ -35,9 +35,6 @@ http = true
 local = false
 jiosaavn = true
 
-[sources]
-providers = [] # ordered mirror templates, e.g. "jiosaavn:jssearch:%QUERY%"
-
 # Optional track crossfade and gapless defaults.
 # [crossfade]
 # enable = false
@@ -51,7 +48,6 @@ providers = [] # ordered mirror templates, e.g. "jiosaavn:jssearch:%QUERY%"
 enabled = true
 # secretKey = "12345678"
 artistTopTracks = 20
-mirror = true
 
 # Outbound proxy for the generic HTTP source. A blank `proxyHost` disables it.
 # [lavalink.server.httpConfig]
