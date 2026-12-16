@@ -1,4 +1,4 @@
-use crate::config::{LogFormat, LoggingConfig};
+use crate::config::LoggingConfig;
 use crate::telemetry::ansi::{BOLD, DIM, RESET};
 
 const LOGO: &str = include_str!("kairo-ascii.txt");
@@ -56,7 +56,7 @@ fn render_title(text: &str, color: bool) -> String {
 }
 
 pub fn print(cfg: &LoggingConfig) {
-    if !cfg.banner || cfg.format == LogFormat::Json {
+    if !cfg.banner {
         return;
     }
 

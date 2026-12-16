@@ -275,12 +275,8 @@ impl Default for PrometheusConfig {
 pub struct LoggingConfig {
     pub level: String,
     pub levels: BTreeMap<String, String>,
-    pub format: LogFormat,
-    pub timestamps: bool,
-    pub show_target: bool,
     pub color: bool,
     pub banner: bool,
-    pub file: Option<LogFileConfig>,
     pub request: RequestLoggingConfig,
 }
 
@@ -289,12 +285,8 @@ impl Default for LoggingConfig {
         Self {
             level: String::from("info"),
             levels: BTreeMap::new(),
-            format: LogFormat::default(),
-            timestamps: true,
-            show_target: true,
             color: true,
             banner: true,
-            file: None,
             request: RequestLoggingConfig::default(),
         }
     }
@@ -324,62 +316,6 @@ impl Default for RequestLoggingConfig {
             before_request: false,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LogFormat {
-    #[default]
-    Compact,
-    Pretty,
-    Json,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LogFileConfig {
-    pub path: String,
-    #[serde(default = "default_max_file_size")]
-    pub max_file_size: LogSize,
-    #[serde(default = "default_max_history")]
-    pub max_history: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LogSize(pub u64);
-
-impl<'de> Deserialize<'de> for LogSize {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Raw {
-            Text(String),
-            Bytes(u64),
-        }
-        match Raw::deserialize(deserializer)? {
-            Raw::Bytes(b) => Ok(Self(b)),
-            Raw::Text(t) => parse_size(&t).map(Self).map_err(serde::de::Error::custom),
-        }
-    }
-}
-
-fn parse_size(text: &str) -> Result<u64, String> {
-    const UNITS: [(&str, u64); 4] =
-        [("GB", 1024 * 1024 * 1024), ("MB", 1024 * 1024), ("KB", 1024), ("B", 1)];
-    let upper = text.trim().to_ascii_uppercase();
-    let (digits, mult) = UNITS
-        .into_iter()
-        .find_map(|(suffix, factor)| upper.strip_suffix(suffix).map(|rest| (rest, factor)))
-        .unwrap_or((upper.as_str(), 1));
-    let amount = digits.trim().parse::<u64>().map_err(|_| format!("invalid log size: {text:?}"))?;
-    amount.checked_mul(mult).ok_or_else(|| format!("log size overflow: {text:?}"))
-}
-
-const fn default_max_file_size() -> LogSize {
-    LogSize(1024 * 1024 * 1024)
-}
-const fn default_max_history() -> usize {
-    30
 }
 
 #[derive(Debug, thiserror::Error)]
