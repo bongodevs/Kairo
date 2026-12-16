@@ -66,4 +66,9 @@ impl Biquad {
             }
         }
     }
+
+    pub(super) fn reset(&mut self) {
+        self.input = [[0.0; 2]; 2];
+        self.output = [[0.0; 2]; 2];
+    }
 }

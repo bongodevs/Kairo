@@ -71,11 +71,13 @@ pub(crate) enum Omissible<T> {
     Present(T),
 }
 
-impl<T> Omissible<T> {
-    pub(crate) const fn is_present(&self) -> bool {
-        matches!(self, Self::Present(_))
+impl<T> Omissible<Option<T>> {
+    pub(crate) const fn is_some(&self) -> bool {
+        matches!(self, Self::Present(Some(_)))
     }
+}
 
+impl<T> Omissible<T> {
     pub(crate) fn into_option(self) -> Option<T> {
         match self {
             Self::Omitted => None,
@@ -176,17 +178,17 @@ impl FiltersUpdate {
 
     fn requests(&self, name: &str) -> bool {
         match name {
-            "volume" => self.volume.is_present(),
-            "equalizer" => self.equalizer.is_present(),
-            "karaoke" => self.karaoke.is_present(),
-            "timescale" => self.timescale.is_present(),
-            "tremolo" => self.tremolo.is_present(),
-            "vibrato" => self.vibrato.is_present(),
-            "distortion" => self.distortion.is_present(),
-            "rotation" => self.rotation.is_present(),
-            "channelMix" => self.channel_mix.is_present(),
-            "lowPass" => self.low_pass.is_present(),
-            plugin => self.plugin_filters.contains_key(plugin),
+            "volume" => self.volume.is_some(),
+            "equalizer" => self.equalizer.is_some(),
+            "karaoke" => self.karaoke.is_some(),
+            "timescale" => self.timescale.is_some(),
+            "tremolo" => self.tremolo.is_some(),
+            "vibrato" => self.vibrato.is_some(),
+            "distortion" => self.distortion.is_some(),
+            "rotation" => self.rotation.is_some(),
+            "channelMix" => self.channel_mix.is_some(),
+            "lowPass" => self.low_pass.is_some(),
+            plugin => self.plugin_filters.get(plugin).is_some_and(|v| !v.is_null()),
         }
     }
 }
@@ -217,7 +219,7 @@ fn parse_plugin<T: for<'de> Deserialize<'de>>(
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 struct Band {
     band: usize,
-    #[serde(default = "one_f32")]
+    #[serde(default)]
     gain: f32,
 }
 

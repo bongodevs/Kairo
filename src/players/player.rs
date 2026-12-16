@@ -4,11 +4,11 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use kairo_audio::KairoFilterChain;
 use kairo_core::Millis;
 use kairo_core::filters::Filters;
 use kairo_core::track::codec::TrackCodecs;
 use kairo_core::track::{Track, TrackSnapshot};
+use kairo_filter::KairoFilterChain;
 use kairo_sources::SourceRegistry;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};

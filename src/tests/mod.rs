@@ -8,10 +8,10 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use futures_util::{SinkExt, StreamExt};
-use kairo_audio::KairoFilterChain;
 use kairo_core::track::codec::{self, TrackCodecs};
 use kairo_core::track::{SourceData, TrackBuilder, TrackInfo};
 use kairo_core::{Millis, SourceReference};
+use kairo_filter::KairoFilterChain;
 use kairo_sources::jiosaavn::model::JioSaavnCodec;
 use serde_json::{Map, Value, json};
 use songbird::driver::AudioFilter;
@@ -22,7 +22,7 @@ use tower::ServiceExt;
 
 use crate::app::{AppState, router};
 use crate::config::Config;
-use crate::players::{FILTER_NAMES, FilterPolicy, FiltersUpdate};
+use crate::players::FiltersUpdate;
 
 pub(super) const TEST_PASS: &str = "secret-pass";
 
@@ -199,20 +199,6 @@ fn filter_chain_covers_all_14_filters_and_timescale_via_songbird_trait() {
 
     let idle_chain = KairoFilterChain::new(Default::default()).unwrap();
     assert!(idle_chain.is_idle());
-}
-
-#[test]
-fn filter_policy_blocks_disabled_filters() {
-    let mut map = std::collections::BTreeMap::new();
-    map.insert(String::from("echo"), false);
-    let policy = FilterPolicy::configured(&map);
-    assert!(!policy.allows("echo"));
-    assert_eq!(FILTER_NAMES.len(), 14);
-    let update: FiltersUpdate = serde_json::from_value(json!({
-        "pluginFilters": { "echo": { "echoLength": 0.2, "decay": 0.4 } }
-    }))
-    .unwrap();
-    assert_eq!(update.disabled_by(policy), vec!["echo"]);
 }
 
 #[tokio::test]

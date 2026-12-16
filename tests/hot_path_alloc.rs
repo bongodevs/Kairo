@@ -1,6 +1,6 @@
 #![allow(unsafe_code)]
 
-// SAFETY: Custom counting global allocator to verify zero heap allocations on audio and voice hot paths.
+// SAFETY: Custom counting global allocator to verify zero heap allocations on filter hot paths.
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -25,32 +25,23 @@ unsafe impl GlobalAlloc for CountingAllocator {
 #[global_allocator]
 static ALLOC: CountingAllocator = CountingAllocator;
 
-use kairo_audio::decode::PcmBlock;
-use kairo_audio::filters::{
+use kairo_filter::filters::{
     ChannelMixConfig, DistortionConfig, EchoConfig, EqualizerConfig, Filters, KaraokeConfig,
     LowPassConfig, NormalizationConfig, PassConfig, RotationConfig, TremoloConfig, VibratoConfig,
 };
-use kairo_audio::opus::{CHANNELS, FRAME_SAMPLES, OpusEncoderConfig, OpusFrameEncoder};
-use kairo_audio::pcm::OUTPUT_FORMAT;
-use kairo_core::Millis;
+use kairo_filter::{CHANNELS, FRAME_SAMPLES, KairoFilterChain};
+use songbird::driver::AudioFilter;
 
-#[test]
-fn test_player_hot_path_with_full_filter_chain_zero_allocations() {
-    let mut encoder =
-        OpusFrameEncoder::new(OpusEncoderConfig { complexity: 0, ..OpusEncoderConfig::default() })
-            .expect("encoder");
-
-    let bands = (0..15).map(|band| (band, 0.2));
-    let equalizer = EqualizerConfig::from_bands(bands);
-
+fn run_hot_path_alloc_check(iterations: usize) {
+    let equalizer = EqualizerConfig::from_bands((0..15).map(|band| (band, 0.2)));
     let filters = Filters {
         volume: 0.8,
         equalizer,
         karaoke: Some(KaraokeConfig::default()),
-        timescale: None, // Timescale performs dynamic stretching with internal wsola ring buffers
+        timescale: None, // Timescale buffers stretched output inside a wsola ring.
         tremolo: Some(TremoloConfig { frequency: 2.0, depth: 0.5 }),
         vibrato: Some(VibratoConfig { frequency: 2.0, depth: 0.5 }),
-        distortion: Some(DistortionConfig::default()),
+        distortion: Some(DistortionConfig { scale: 0.9, ..DistortionConfig::default() }),
         rotation: Some(RotationConfig { rotation_hz: 0.2 }),
         channel_mix: Some(ChannelMixConfig {
             left_to_left: 0.8,
@@ -65,123 +56,40 @@ fn test_player_hot_path_with_full_filter_chain_zero_allocations() {
         echo: Some(EchoConfig { length_seconds: 0.05, decay: 0.3 }),
     };
 
-    encoder.set_filters(filters).expect("filters must be valid");
-
+    let mut chain = KairoFilterChain::new(filters).expect("filters must be valid");
     let pcm = vec![0.25_f32; FRAME_SAMPLES * CHANNELS];
+    let mut out = Vec::with_capacity(pcm.len());
 
-    // Warm up the encoder and filter state (ring buffers, lookahead)
+    // Warm up delay lines and internal scratch buffers.
     for _ in 0..100 {
-        encoder
-            .process(
-                PcmBlock {
-                    samples: &pcm,
-                    format: OUTPUT_FORMAT,
-                    frames: FRAME_SAMPLES,
-                    position: Millis::default(),
-                },
-                |_frame| {},
-            )
-            .expect("warmup process");
+        let frames = chain.process(&pcm, &mut out, CHANNELS);
+        assert_eq!(frames, FRAME_SAMPLES);
     }
 
-    // Now start counting allocations
     ALLOCATIONS.store(0, Ordering::SeqCst);
     TRACKING.store(true, Ordering::SeqCst);
 
-    let iterations = if cfg!(debug_assertions) { 2_000 } else { 100_000 };
     for _ in 0..iterations {
-        encoder
-            .process(
-                PcmBlock {
-                    samples: &pcm,
-                    format: OUTPUT_FORMAT,
-                    frames: FRAME_SAMPLES,
-                    position: Millis::default(),
-                },
-                |_frame| {},
-            )
-            .expect("steady-state process");
+        let frames = chain.process(&pcm, &mut out, CHANNELS);
+        assert_eq!(frames, FRAME_SAMPLES);
     }
 
     TRACKING.store(false, Ordering::SeqCst);
     let count = ALLOCATIONS.load(Ordering::SeqCst);
     assert_eq!(
         count, 0,
-        "Player hot path with active filters must perform 0 allocations, got {count}"
+        "Filter hot path must perform 0 allocations over {iterations} frames, got {count}"
     );
+}
+
+#[test]
+fn test_player_hot_path_with_full_filter_chain_zero_allocations() {
+    let iterations = if cfg!(debug_assertions) { 2_000 } else { 100_000 };
+    run_hot_path_alloc_check(iterations);
 }
 
 #[test]
 #[ignore = "full 100,000 frames allocation test: cargo test --test hot_path_alloc -- --ignored"]
 fn test_player_hot_path_with_full_filter_chain_100k_frames_zero_allocations() {
-    let mut encoder =
-        OpusFrameEncoder::new(OpusEncoderConfig { complexity: 0, ..OpusEncoderConfig::default() })
-            .expect("encoder");
-
-    let bands = (0..15).map(|band| (band, 0.2));
-    let equalizer = EqualizerConfig::from_bands(bands);
-
-    let filters = Filters {
-        volume: 0.8,
-        equalizer,
-        karaoke: Some(KaraokeConfig::default()),
-        timescale: None,
-        tremolo: Some(TremoloConfig { frequency: 2.0, depth: 0.5 }),
-        vibrato: Some(VibratoConfig { frequency: 2.0, depth: 0.5 }),
-        distortion: Some(DistortionConfig::default()),
-        rotation: Some(RotationConfig { rotation_hz: 0.2 }),
-        channel_mix: Some(ChannelMixConfig {
-            left_to_left: 0.8,
-            left_to_right: 0.2,
-            right_to_left: 0.2,
-            right_to_right: 0.8,
-        }),
-        low_pass: Some(LowPassConfig { smoothing: 15.0 }),
-        high_pass: Some(PassConfig { cutoff_hz: 80, boost: 1.0 }),
-        cutoff_low_pass: Some(PassConfig { cutoff_hz: 12_000, boost: 1.0 }),
-        normalization: Some(NormalizationConfig { max_amplitude: 0.9, adaptive: true }),
-        echo: Some(EchoConfig { length_seconds: 0.05, decay: 0.3 }),
-    };
-
-    encoder.set_filters(filters).expect("filters must be valid");
-
-    let pcm = vec![0.25_f32; FRAME_SAMPLES * CHANNELS];
-
-    for _ in 0..100 {
-        encoder
-            .process(
-                PcmBlock {
-                    samples: &pcm,
-                    format: OUTPUT_FORMAT,
-                    frames: FRAME_SAMPLES,
-                    position: Millis::default(),
-                },
-                |_frame| {},
-            )
-            .expect("warmup process");
-    }
-
-    ALLOCATIONS.store(0, Ordering::SeqCst);
-    TRACKING.store(true, Ordering::SeqCst);
-
-    for _ in 0..100_000 {
-        encoder
-            .process(
-                PcmBlock {
-                    samples: &pcm,
-                    format: OUTPUT_FORMAT,
-                    frames: FRAME_SAMPLES,
-                    position: Millis::default(),
-                },
-                |_frame| {},
-            )
-            .expect("steady-state process");
-    }
-
-    TRACKING.store(false, Ordering::SeqCst);
-    let count = ALLOCATIONS.load(Ordering::SeqCst);
-    assert_eq!(
-        count, 0,
-        "Player hot path with active filters must perform 0 allocations over 100k frames, got {count}"
-    );
+    run_hot_path_alloc_check(100_000);
 }

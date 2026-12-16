@@ -45,6 +45,11 @@ impl Echo {
         }
     }
 
+    pub fn reset(&mut self) {
+        self.delay.fill([0.0; CHANNELS]);
+        self.position = 0;
+    }
+
     #[cfg(test)]
     pub(crate) fn delay_frames(&self) -> usize {
         self.delay.len()

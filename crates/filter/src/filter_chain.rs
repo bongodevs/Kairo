@@ -49,9 +49,11 @@ impl KairoFilterChain {
                 .filter(|c| c.is_enabled())
                 .map(Timescale::new)
                 .transpose()?,
-            karaoke: config.karaoke.map(Karaoke::new),
+            karaoke: config.karaoke.filter(|c| c.is_enabled()).map(Karaoke::new),
             equalizer: Equalizer::new(config.equalizer),
-            volume: (config.volume != 1.0).then(|| FilterVolume::new(config.volume)).transpose()?,
+            volume: ((config.volume - 1.0).abs() > f32::EPSILON)
+                .then(|| FilterVolume::new(config.volume))
+                .transpose()?,
             stereo_scratch: Vec::with_capacity(960 * CHANNELS * 2),
             pending: VecDeque::with_capacity(960 * CHANNELS * 4),
         })
@@ -194,16 +196,28 @@ impl AudioFilter for KairoFilterChain {
 
     fn reset(&mut self) {
         self.pending.clear();
-        self.equalizer.reset();
-        if let Some(f) = self.timescale.as_mut() {
+        if let Some(f) = self.high_pass.as_mut() {
+            f.reset();
+        }
+        if let Some(f) = self.cutoff_low_pass.as_mut() {
+            f.reset();
+        }
+        if let Some(f) = self.normalization.as_mut() {
+            f.reset();
+        }
+        if let Some(f) = self.echo.as_mut() {
             f.reset();
         }
         if let Some(f) = self.low_pass.as_mut() {
             f.reset();
         }
+        if let Some(f) = self.timescale.as_mut() {
+            f.reset();
+        }
         if let Some(f) = self.karaoke.as_mut() {
             f.reset();
         }
+        self.equalizer.reset();
     }
 
     fn is_idle(&self) -> bool {

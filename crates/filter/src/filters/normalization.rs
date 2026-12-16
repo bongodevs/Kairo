@@ -43,4 +43,8 @@ impl Normalization {
             }
         }
     }
+
+    pub fn reset(&mut self) {
+        self.peak = 0.0;
+    }
 }

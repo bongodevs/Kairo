@@ -12,6 +12,7 @@ use tower::ServiceExt;
 use super::{TEST_PASS, connect_fake_voice, spawn_test_server, test_state};
 use crate::app::router;
 use crate::config::Config;
+use crate::players::{FILTER_NAMES, FilterPolicy, FiltersUpdate};
 
 fn sine_wav_bytes(sample_rate: u32, seconds: f32) -> Vec<u8> {
     let total_frames = (sample_rate as f32 * seconds) as u32;
@@ -227,7 +228,8 @@ async fn rest_player_validation_rejects_bad_inputs_and_disabled_filters() {
         .unwrap();
     assert_eq!(bad_filter.status(), 400);
 
-    // Null fields in filters and omitted voice.channelId must deserialize cleanly.
+    // Null fields in filters and omitted voice.channelId must deserialize cleanly,
+    // including explicit null on disabled filters.
     let null_filters = client
         .patch(format!("http://{addr}/v4/sessions/{sid}/players/42"))
         .header("Authorization", TEST_PASS)
@@ -236,11 +238,73 @@ async fn rest_player_validation_rejects_bad_inputs_and_disabled_filters() {
                 "volume": null,
                 "equalizer": null,
                 "karaoke": null,
-                "pluginFilters": null
+                "pluginFilters": { "echo": null }
             }
         }))
         .send()
         .await
         .unwrap();
     assert_eq!(null_filters.status(), 200);
+
+    // Enable all 13 remaining allowed filters over REST and verify GET state + reset.
+    let all_filters = client
+        .patch(format!("http://{addr}/v4/sessions/{sid}/players/42"))
+        .header("Authorization", TEST_PASS)
+        .json(&json!({
+            "filters": {
+                "volume": 0.85,
+                "equalizer": [{"band": 0, "gain": 0.25}, {"band": 1}],
+                "karaoke": {"level": 0.5, "monoLevel": 0.5, "filterBand": 220.0, "filterWidth": 100.0},
+                "timescale": {"speed": 0.8, "pitch": 1.0, "rate": 1.0},
+                "tremolo": {"frequency": 4.0, "depth": 0.5},
+                "vibrato": {"frequency": 4.0, "depth": 0.3},
+                "distortion": {"sinScale": 0.5, "scale": 0.8},
+                "rotation": {"rotationHz": 0.5},
+                "channelMix": {"leftToLeft": 0.8, "leftToRight": 0.2, "rightToLeft": 0.2, "rightToRight": 0.8},
+                "lowPass": {"smoothing": 10.0},
+                "pluginFilters": {
+                    "high-pass": {"cutoffFrequency": 120, "boostFactor": 1.0},
+                    "low-pass": {"cutoffFrequency": 8000, "boostFactor": 1.0},
+                    "normalization": {"maxAmplitude": 0.9, "adaptive": true}
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(all_filters.status(), 200);
+    let body: Value = all_filters.json().await.unwrap();
+    assert!((body["filters"]["volume"].as_f64().unwrap() - 0.85).abs() < 1e-6);
+    assert_eq!(body["filters"]["pluginFilters"]["high-pass"]["cutoffFrequency"], 120);
+    assert_eq!(body["filters"]["pluginFilters"]["low-pass"]["cutoffFrequency"], 8000);
+    assert_eq!(body["filters"]["pluginFilters"]["normalization"]["maxAmplitude"], 0.9);
+}
+
+#[test]
+fn filter_policy_blocks_disabled_filters() {
+    let mut map = std::collections::BTreeMap::new();
+    map.insert(String::from("echo"), false);
+    let policy = FilterPolicy::configured(&map);
+    assert!(!policy.allows("echo"));
+    assert_eq!(FILTER_NAMES.len(), 14);
+    let update: FiltersUpdate = serde_json::from_value(json!({
+        "pluginFilters": { "echo": { "echoLength": 0.2, "decay": 0.4 } }
+    }))
+    .unwrap();
+    assert_eq!(update.disabled_by(policy), vec!["echo"]);
+
+    let null_update: FiltersUpdate = serde_json::from_value(json!({
+        "volume": 1.0,
+        "pluginFilters": { "echo": null }
+    }))
+    .unwrap();
+    assert!(null_update.disabled_by(policy).is_empty());
+
+    // Equalizer band without explicit gain defaults to 0.0 (flat), not 1.0.
+    let eq_update: FiltersUpdate = serde_json::from_value(json!({
+        "equalizer": [{"band": 0}]
+    }))
+    .unwrap();
+    let (eq_filters, _) = eq_update.into_parts().unwrap();
+    assert!(!eq_filters.equalizer.is_enabled());
 }

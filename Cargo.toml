@@ -6,8 +6,8 @@ edition.workspace = true
 [workspace]
 resolver = "2"
 members = [
-    "crates/audio",
     "crates/core",
+    "crates/filter",
     "crates/sources",
 ]
 # The standalone crates and reference repos are excluded from the root workspace.
@@ -32,21 +32,17 @@ chacha20poly1305 = { version = "0.10", default-features = false, features = ["al
 davey = "0.2"
 des = { version = "0.8", default-features = false }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-kairo-audio = { path = "crates/audio" }
 kairo-core = { path = "crates/core" }
+kairo-filter = { path = "crates/filter" }
 kairo-sources = { path = "crates/sources" }
-opus-rs = "=0.1.41"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "stream", "json"] }
 regex = { version = "1", default-features = false, features = ["std", "perf"] }
-rubato = { version = "=5.0.1", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 semver = "1"
 sha2 = "0.10"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
-syom = { version = "=0.10.2", default-features = false }
-symphonia = { version = "=0.6.1", default-features = false, features = ["all"] }
 thiserror = "2"
 wsola = { version = "0.3", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "fs"] }
@@ -61,8 +57,8 @@ async-trait = "0.1"
 axum.workspace = true
 futures-util.workspace = true
 getrandom = "0.3"
-kairo-audio.workspace = true
 kairo-core.workspace = true
+kairo-filter.workspace = true
 kairo-sources.workspace = true
 songbird = { path = "crates/songbird", default-features = false, features = ["driver", "rustls", "tungstenite", "all-codecs"] }
 reqwest.workspace = true
@@ -100,5 +96,5 @@ strip = true
 [profile.dev.package."*"]
 opt-level = 3
 
-[profile.dev.package.kairo-audio]
+[profile.dev.package.kairo-filter]
 opt-level = 3

@@ -389,6 +389,11 @@ pub struct KaraokeConfig {
 }
 
 impl KaraokeConfig {
+    #[must_use]
+    pub const fn is_enabled(self) -> bool {
+        self.level != 0.0
+    }
+
     pub fn validate(self) -> Result<(), FilterError> {
         if !self.level.is_finite()
             || !self.mono_level.is_finite()
