@@ -8,7 +8,7 @@ use kairo::config::{Config, ConfigError};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls_rustcrypto::provider().install_default();
     let path = config_path();
     let (config, used_defaults) = load_config(&path)?;
     kairo::telemetry::init(&config.logging);

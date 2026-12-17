@@ -13,7 +13,7 @@ des.workspace = true
 kairo-core = { path = "../core" }
 regex.workspace = true
 reqwest.workspace = true
-rustls.workspace = true
+rustls-rustcrypto.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 songbird = { path = "../songbird", default-features = false, features = ["driver", "rustls", "tungstenite", "all-codecs"] }

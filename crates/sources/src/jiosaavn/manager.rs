@@ -36,7 +36,7 @@ pub(crate) fn build(cfg: &SourcesConfig, ctx: &SourceContext) -> Option<Box<dyn 
 
 impl JioSaavnSource {
     pub fn from_config(cfg: &JioSaavnConfig, timeout: Duration) -> Option<Self> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls_rustcrypto::provider().install_default();
         let client = reqwest::Client::builder().timeout(timeout).build().unwrap_or_default();
         Self::with_client(cfg, client)
     }

@@ -52,7 +52,7 @@ pub(crate) struct AppState {
 
 impl AppState {
     pub(crate) async fn from_config(config: &Config) -> anyhow::Result<Self> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls_rustcrypto::provider().install_default();
         config.validate()?;
         let mut codecs = TrackCodecs::new();
         let sources = Arc::new(SourceRegistry::new(
