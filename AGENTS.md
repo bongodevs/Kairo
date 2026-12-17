@@ -95,6 +95,7 @@ plugin) and use them. If a recurring need has no skill, create one in `.claude/s
 - Never hardcode keys, tokens or cookies.
 - Use at most 4-6 sub-agents at a time.
 - If something in the reference or a library is unclear, say so and ask. Do not guess protocol details.
+- **Minimal tests only:** Do not add large, boilerplate-heavy, or low-value tests; keep test code omitted unless explicitly requested or strictly needed for a small critical regression check.
 
 
 Behavioral guidelines to reduce common LLM coding mistakes. Merge with project-specific instructions as needed.

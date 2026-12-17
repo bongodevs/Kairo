@@ -74,15 +74,6 @@ toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
-[dev-dependencies]
-base64.workspace = true
-des.workspace = true
-futures-util.workspace = true
-serde_json.workspace = true
-songbird = { path = "crates/songbird", default-features = false, features = ["driver", "rustls", "tungstenite", "all-codecs", "plaintext-gateway"] }
-tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"] }
-tower = { version = "0.5", default-features = false, features = ["util"] }
-
 [lints]
 workspace = true
 

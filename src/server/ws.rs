@@ -10,10 +10,10 @@ use axum::response::{IntoResponse, Response};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, interval_at};
 
-use crate::app::AppState;
+use super::AppState;
+use super::session::{SessionSink, SessionStore, UpdateQueue};
 use crate::rest::authorize_secret;
-use crate::session::{SessionSink, SessionStore, UpdateQueue};
-use crate::stats;
+use crate::telemetry::stats;
 
 const SESSION_ID_LEN: usize = 16;
 const ACCEPT_BELOW: u8 = 36 * 7;

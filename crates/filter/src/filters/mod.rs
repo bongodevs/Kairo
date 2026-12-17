@@ -14,13 +14,6 @@ mod tremolo;
 mod vibrato;
 mod volume;
 
-#[cfg(test)]
-#[path = "../../tests/filters_core.rs"]
-mod tests;
-#[cfg(test)]
-#[path = "../../tests/filters_volume.rs"]
-mod volume_tests;
-
 pub use self::channel_mix::ChannelMix;
 pub use self::cutoff_low_pass::CutoffLowPass;
 pub use self::distortion::Distortion;

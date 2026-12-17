@@ -8,7 +8,7 @@ use kairo_core::filters::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-pub(crate) const FILTER_NAMES: [&str; 14] = [
+const FILTER_NAMES: [&str; 14] = [
     "volume",
     "equalizer",
     "karaoke",
@@ -224,16 +224,18 @@ struct Band {
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 struct Karaoke {
-    #[serde(default = "one_f32")]
     level: f32,
-    #[serde(default = "one_f32")]
     mono_level: f32,
-    #[serde(default = "karaoke_band")]
     filter_band: f32,
-    #[serde(default = "karaoke_width")]
     filter_width: f32,
+}
+
+impl Default for Karaoke {
+    fn default() -> Self {
+        Self { level: 1.0, mono_level: 1.0, filter_band: 220.0, filter_width: 100.0 }
+    }
 }
 
 impl From<Karaoke> for KaraokeConfig {
@@ -248,13 +250,17 @@ impl From<Karaoke> for KaraokeConfig {
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(default)]
 struct Timescale {
-    #[serde(default = "one_f64")]
     speed: f64,
-    #[serde(default = "one_f64")]
     pitch: f64,
-    #[serde(default = "one_f64")]
     rate: f64,
+}
+
+impl Default for Timescale {
+    fn default() -> Self {
+        Self { speed: 1.0, pitch: 1.0, rate: 1.0 }
+    }
 }
 
 impl From<Timescale> for TimescaleConfig {
@@ -264,11 +270,16 @@ impl From<Timescale> for TimescaleConfig {
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(default)]
 struct Modulation {
-    #[serde(default = "modulation_frequency")]
     frequency: f32,
-    #[serde(default = "modulation_depth")]
     depth: f32,
+}
+
+impl Default for Modulation {
+    fn default() -> Self {
+        Self { frequency: 2.0, depth: 0.5 }
+    }
 }
 
 impl From<Modulation> for TremoloConfig {
@@ -284,24 +295,31 @@ impl From<Modulation> for VibratoConfig {
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 struct Distortion {
-    #[serde(default)]
     sin_offset: f32,
-    #[serde(default = "one_f32")]
     sin_scale: f32,
-    #[serde(default)]
     cos_offset: f32,
-    #[serde(default = "one_f32")]
     cos_scale: f32,
-    #[serde(default)]
     tan_offset: f32,
-    #[serde(default = "one_f32")]
     tan_scale: f32,
-    #[serde(default)]
     offset: f32,
-    #[serde(default = "one_f32")]
     scale: f32,
+}
+
+impl Default for Distortion {
+    fn default() -> Self {
+        Self {
+            sin_offset: 0.0,
+            sin_scale: 1.0,
+            cos_offset: 0.0,
+            cos_scale: 1.0,
+            tan_offset: 0.0,
+            tan_scale: 1.0,
+            offset: 0.0,
+            scale: 1.0,
+        }
+    }
 }
 
 impl From<Distortion> for DistortionConfig {
@@ -319,10 +337,9 @@ impl From<Distortion> for DistortionConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
 struct Rotation {
-    #[serde(default)]
     rotation_hz: f64,
 }
 
@@ -333,16 +350,18 @@ impl From<Rotation> for RotationConfig {
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 struct ChannelMix {
-    #[serde(default = "one_f32")]
     left_to_left: f32,
-    #[serde(default)]
     left_to_right: f32,
-    #[serde(default)]
     right_to_left: f32,
-    #[serde(default = "one_f32")]
     right_to_right: f32,
+}
+
+impl Default for ChannelMix {
+    fn default() -> Self {
+        Self { left_to_left: 1.0, left_to_right: 0.0, right_to_left: 0.0, right_to_right: 1.0 }
+    }
 }
 
 impl From<ChannelMix> for ChannelMixConfig {
@@ -357,9 +376,15 @@ impl From<ChannelMix> for ChannelMixConfig {
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(default)]
 struct LowPass {
-    #[serde(default = "low_pass_smoothing")]
     smoothing: f32,
+}
+
+impl Default for LowPass {
+    fn default() -> Self {
+        Self { smoothing: 20.0 }
+    }
 }
 
 impl From<LowPass> for LowPassConfig {
@@ -369,12 +394,16 @@ impl From<LowPass> for LowPassConfig {
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 struct Pass {
-    #[serde(default)]
     cutoff_frequency: u32,
-    #[serde(default = "one_f32")]
     boost_factor: f32,
+}
+
+impl Default for Pass {
+    fn default() -> Self {
+        Self { cutoff_frequency: 0, boost_factor: 1.0 }
+    }
 }
 
 impl From<Pass> for PassConfig {
@@ -384,12 +413,16 @@ impl From<Pass> for PassConfig {
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 struct Normalization {
-    #[serde(default)]
     max_amplitude: f32,
-    #[serde(default = "true_value")]
     adaptive: bool,
+}
+
+impl Default for Normalization {
+    fn default() -> Self {
+        Self { max_amplitude: 0.0, adaptive: true }
+    }
 }
 
 impl From<Normalization> for NormalizationConfig {
@@ -398,12 +431,10 @@ impl From<Normalization> for NormalizationConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 struct Echo {
-    #[serde(default)]
     echo_length: f32,
-    #[serde(default)]
     decay: f32,
 }
 
@@ -411,29 +442,4 @@ impl From<Echo> for EchoConfig {
     fn from(v: Echo) -> Self {
         Self { length_seconds: v.echo_length, decay: v.decay }
     }
-}
-
-const fn one_f32() -> f32 {
-    1.0
-}
-const fn one_f64() -> f64 {
-    1.0
-}
-const fn karaoke_band() -> f32 {
-    220.0
-}
-const fn karaoke_width() -> f32 {
-    100.0
-}
-const fn modulation_frequency() -> f32 {
-    2.0
-}
-const fn modulation_depth() -> f32 {
-    0.5
-}
-const fn low_pass_smoothing() -> f32 {
-    20.0
-}
-const fn true_value() -> bool {
-    true
 }

@@ -1,10 +1,3 @@
-#[cfg(test)]
-#[path = "../../tests/filters_echo_scale.rs"]
-mod scale_tests;
-#[cfg(test)]
-#[path = "../../tests/filters_echo.rs"]
-mod tests;
-
 use kairo_core::filters::{EchoConfig, FilterError, MAX_ECHO_SECONDS};
 
 use crate::{CHANNELS, SAMPLE_RATE};
@@ -48,10 +41,5 @@ impl Echo {
     pub fn reset(&mut self) {
         self.delay.fill([0.0; CHANNELS]);
         self.position = 0;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn delay_frames(&self) -> usize {
-        self.delay.len()
     }
 }

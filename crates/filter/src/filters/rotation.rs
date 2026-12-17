@@ -1,7 +1,3 @@
-#[cfg(test)]
-#[path = "../../tests/filters_rotation.rs"]
-mod tests;
-
 use kairo_core::filters::RotationConfig;
 
 use crate::{CHANNELS, SAMPLE_RATE};

@@ -31,7 +31,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(async move {
         kairo::telemetry::update::check(&update_logging, update_shutdown).await;
     });
-    kairo::serve_with_shutdown(&config, shutdown, stop_seen).await.context("run server")
+    kairo::serve(&config, shutdown, stop_seen).await.context("run server")
 }
 
 fn config_path() -> std::path::PathBuf {

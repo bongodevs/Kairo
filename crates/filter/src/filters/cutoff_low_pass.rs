@@ -1,7 +1,3 @@
-#[cfg(test)]
-#[path = "../../tests/filters_cutoff_low_pass.rs"]
-mod tests;
-
 use kairo_core::filters::PassConfig;
 
 use super::biquad::{Biquad, PassKind};

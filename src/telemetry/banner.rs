@@ -20,16 +20,15 @@ fn gradient_at(t: f32) -> (u8, u8, u8) {
     (mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2))
 }
 
-fn render_logo_line(line: &str, width: usize, color: bool) -> String {
-    let len = line.chars().count();
-    let pad = " ".repeat(width.saturating_sub(len));
+fn gradient_text(text: &str, width: usize, skip_spaces: bool, color: bool) -> String {
+    let pad = " ".repeat(width.saturating_sub(text.chars().count()));
     if !color {
-        return format!("{line}{pad}");
+        return format!("{text}{pad}");
     }
     let span = (width.max(2) - 1) as f32;
     let mut out = String::from(BOLD);
-    for (i, ch) in line.chars().enumerate() {
-        if ch == ' ' {
+    for (i, ch) in text.chars().enumerate() {
+        if skip_spaces && ch == ' ' {
             out.push(' ');
         } else {
             out.push_str(&fg(gradient_at(i as f32 / span)));
@@ -38,20 +37,6 @@ fn render_logo_line(line: &str, width: usize, color: bool) -> String {
     }
     out.push_str(RESET);
     out.push_str(&pad);
-    out
-}
-
-fn render_title(text: &str, color: bool) -> String {
-    if !color {
-        return text.to_string();
-    }
-    let span = (text.chars().count().max(2) - 1) as f32;
-    let mut out = String::from(BOLD);
-    for (i, ch) in text.chars().enumerate() {
-        out.push_str(&fg(gradient_at(i as f32 / span)));
-        out.push(ch);
-    }
-    out.push_str(RESET);
     out
 }
 
@@ -86,7 +71,7 @@ pub fn print(cfg: &LoggingConfig) {
     ];
 
     let mut info: Vec<String> = Vec::with_capacity(rows.len() + 2);
-    info.push(render_title("Kairo", cfg.color));
+    info.push(gradient_text("Kairo", 5, false, cfg.color));
     info.push(format!("{dim}{}{reset}", "─".repeat(38)));
     info.extend(
         rows.iter()
@@ -101,7 +86,7 @@ pub fn print(cfg: &LoggingConfig) {
     println!();
     for i in 0..total {
         let left = match i.checked_sub(logo_off).and_then(|j| logo_lines.get(j)) {
-            Some(l) => render_logo_line(l, width, cfg.color),
+            Some(l) => gradient_text(l, width, true, cfg.color),
             None => " ".repeat(width),
         };
         let right =

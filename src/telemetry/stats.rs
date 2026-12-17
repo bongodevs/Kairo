@@ -8,7 +8,7 @@ use sysinfo::{Pid, ProcessRefreshKind, RefreshKind, System};
 use tracing::Level;
 use tracing_subscriber::Layer;
 
-use crate::app::AppState;
+use crate::server::AppState;
 use crate::utils::{locked, now_millis};
 
 static LOG_COUNTERS: LogCounters = LogCounters::new();
@@ -203,29 +203,16 @@ pub(crate) fn stats_ws_message(state: &AppState) -> Option<String> {
 pub(crate) fn render_prometheus(state: &AppState) -> String {
     let stats = collect_stats(state, false);
     let mut out = String::with_capacity(1024);
-    let _ = writeln!(out, "# TYPE kairo_players gauge\nkairo_players {}", stats.players);
-    let _ = writeln!(
-        out,
-        "# TYPE kairo_playing_players gauge\nkairo_playing_players {}",
-        stats.playing_players
-    );
-    let _ =
-        writeln!(out, "# TYPE kairo_uptime_millis counter\nkairo_uptime_millis {}", stats.uptime);
-    let _ = writeln!(
-        out,
-        "# TYPE kairo_memory_used_bytes gauge\nkairo_memory_used_bytes {}",
-        stats.memory.used
-    );
-    let _ = writeln!(
-        out,
-        "# TYPE kairo_cpu_system_load gauge\nkairo_cpu_system_load {:.6}",
-        stats.cpu.system_load
-    );
-    let _ = writeln!(
-        out,
-        "# TYPE kairo_cpu_process_load gauge\nkairo_cpu_process_load {:.6}",
-        stats.cpu.lavalink_load
-    );
+    for (name, kind, val) in [
+        ("kairo_players", "gauge", format!("{}", stats.players)),
+        ("kairo_playing_players", "gauge", format!("{}", stats.playing_players)),
+        ("kairo_uptime_millis", "counter", format!("{}", stats.uptime)),
+        ("kairo_memory_used_bytes", "gauge", format!("{}", stats.memory.used)),
+        ("kairo_cpu_system_load", "gauge", format!("{:.6}", stats.cpu.system_load)),
+        ("kairo_cpu_process_load", "gauge", format!("{:.6}", stats.cpu.lavalink_load)),
+    ] {
+        let _ = writeln!(out, "# TYPE {name} {kind}\n{name} {val}");
+    }
     for (level, count) in LOG_COUNTERS.snapshot() {
         let _ = writeln!(out, "kairo_log_events_total{{level=\"{level}\"}} {count}");
     }

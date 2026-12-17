@@ -2,7 +2,6 @@
 name = "kairo-filter"
 version.workspace = true
 edition.workspace = true
-autotests = false
 
 [lints]
 workspace = true
@@ -11,6 +10,3 @@ workspace = true
 kairo-core = { path = "../core" }
 songbird = { path = "../songbird", default-features = false, features = ["driver"] }
 wsola.workspace = true
-
-[dev-dependencies]
-sysinfo.workspace = true

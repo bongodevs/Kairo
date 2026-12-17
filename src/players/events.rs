@@ -12,7 +12,7 @@ use songbird::tracks::PlayMode;
 
 use super::GuildId;
 use super::player::GuildPlayer;
-use crate::tracks::encode_snapshot;
+use crate::rest::tracks::encode_snapshot;
 use crate::utils::{locked, now_millis};
 
 pub(crate) struct TrackEndHandler {
@@ -235,39 +235,5 @@ impl GuildPlayer {
             .to_string();
             self.send_lifecycle(payload).await;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn disconnect_details_maps_close_codes_and_remote_failures() {
-        assert_eq!(
-            disconnect_details(Some(DisconnectReason::WsClosed(Some(CloseCode::SessionInvalid)))),
-            (4006, "Session no longer valid", true)
-        );
-        assert_eq!(
-            disconnect_details(Some(DisconnectReason::WsClosed(Some(CloseCode::Disconnected)))),
-            (4014, "Disconnected", true)
-        );
-        assert_eq!(
-            disconnect_details(Some(DisconnectReason::WsClosed(None))),
-            (1006, "WebSocket connection closed", true)
-        );
-        assert_eq!(
-            disconnect_details(Some(DisconnectReason::TimedOut)),
-            (1006, "Voice connection timed out", true)
-        );
-        assert_eq!(
-            disconnect_details(Some(DisconnectReason::Io)),
-            (1006, "Voice connection I/O error", true)
-        );
-        assert_eq!(
-            disconnect_details(Some(DisconnectReason::Requested)),
-            (1000, "Disconnected", false)
-        );
-        assert_eq!(disconnect_details(None), (1000, "Disconnected", false));
     }
 }

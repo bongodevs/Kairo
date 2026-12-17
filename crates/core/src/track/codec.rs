@@ -8,10 +8,6 @@ use thiserror::Error;
 
 use self::source_text::{self as base64, Reader, text};
 pub use self::source_text::{SourcePayloadReader, SourcePayloadWriter};
-#[cfg(test)]
-pub(crate) use self::source_text::{
-    decode_base64_for_test, encode_base64_for_test, write_text_for_test,
-};
 use crate::track::{SourceData, Track, TrackBuilder, TrackInfo, TrackSnapshot};
 use crate::{Millis, SourceReference};
 const TRACK_INFO_VERSION: u8 = 3;

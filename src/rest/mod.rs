@@ -1,5 +1,7 @@
+pub(crate) mod error;
 pub(crate) mod players;
 pub(crate) mod routes;
+pub(crate) mod tracks;
 
 use std::net::SocketAddr;
 use std::time::Instant;
@@ -14,7 +16,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 
-use crate::app::AppState;
+use crate::server::AppState;
 
 pub(crate) fn authorize_secret(provided: Option<&str>, expected: Option<&str>) -> bool {
     match (provided, expected) {

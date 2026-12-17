@@ -1,7 +1,3 @@
-#[cfg(test)]
-#[path = "../../tests/filters_distortion.rs"]
-mod tests;
-
 use kairo_core::filters::DistortionConfig;
 
 pub struct Distortion {

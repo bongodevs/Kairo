@@ -8,21 +8,20 @@ use serde_json::{Map, Value};
 use kairo_core::track::Track;
 use kairo_sources::LoadOutcome;
 
-use super::ApiJson;
-use super::ApiQuery;
-use crate::app::AppState;
+use super::tracks::{TrackResponse, decode_track, encode_snapshot};
+use super::{ApiJson, ApiQuery};
 use crate::players::filters::Omissible;
 use crate::players::{
     CrossfadeSettings, FiltersUpdate, GuildId, GuildPlayer, PlayerRuntime, TapeSettings, VoiceState,
 };
-use crate::tracks::{decode_track, encode_snapshot};
+use crate::server::AppState;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PlayerResponse {
     guild_id: String,
-    track: Option<crate::tracks::TrackResponse>,
-    next_track: Option<crate::tracks::TrackResponse>,
+    track: Option<TrackResponse>,
+    next_track: Option<TrackResponse>,
     volume: u16,
     paused: bool,
     state: PlayerStateResponse,
@@ -382,25 +381,9 @@ async fn load_or_decode_track(
     } else if let Some(ident) = identifier {
         match state.sources.load(&ident).await {
             LoadOutcome::Track(t) => t,
-            LoadOutcome::Search(mut list) => {
-                if list.is_empty() {
-                    return TrackAction::Error(
-                        StatusCode::BAD_REQUEST,
-                        String::from("No track found"),
-                    );
-                }
-                list.remove(0)
-            }
-            LoadOutcome::Playlist(p) => match p.tracks().first() {
-                Some(t) => t.make_clone(),
-                None => {
-                    return TrackAction::Error(
-                        StatusCode::BAD_REQUEST,
-                        String::from("No track found"),
-                    );
-                }
-            },
-            LoadOutcome::Empty => {
+            LoadOutcome::Search(mut list) if !list.is_empty() => list.remove(0),
+            LoadOutcome::Playlist(p) if !p.tracks().is_empty() => p.tracks()[0].make_clone(),
+            LoadOutcome::Search(_) | LoadOutcome::Playlist(_) | LoadOutcome::Empty => {
                 return TrackAction::Error(StatusCode::BAD_REQUEST, String::from("No track found"));
             }
             LoadOutcome::Error { message, .. } => {
@@ -417,17 +400,14 @@ async fn load_or_decode_track(
     TrackAction::Play(track)
 }
 
+fn required_str(value: Option<String>, field: &str) -> Result<String, String> {
+    value.filter(|s| !s.is_empty()).ok_or_else(|| format!("{field} is required"))
+}
+
 fn parse_voice_update(v: VoiceUpdate) -> Result<(u64, VoiceState), String> {
-    let token =
-        v.token.filter(|s| !s.is_empty()).ok_or_else(|| String::from("voice.token is required"))?;
-    let endpoint = v
-        .endpoint
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| String::from("voice.endpoint is required"))?;
-    let session_id = v
-        .session_id
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| String::from("voice.sessionId is required"))?;
+    let token = required_str(v.token, "voice.token")?;
+    let endpoint = required_str(v.endpoint, "voice.endpoint")?;
+    let session_id = required_str(v.session_id, "voice.sessionId")?;
     let channel_raw = v.channel_id.filter(|s| !s.is_empty());
     let channel_id = match channel_raw.as_deref() {
         Some(raw) => raw.parse::<u64>().map_err(|_| String::from("Invalid voice.channelId"))?,

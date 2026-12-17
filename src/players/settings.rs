@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 use songbird::driver::{Bitrate, Scheduler};
 use std::sync::Arc;
 
-use crate::session::SessionStore;
+use crate::server::SessionStore;
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

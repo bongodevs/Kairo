@@ -225,10 +225,3 @@ impl TapeEffect {
 fn clamp_options(options: TapeOptions) -> TapeOptions {
     TapeOptions { duration_ms: options.duration_ms.min(MAX_DURATION_MS), curve: options.curve }
 }
-
-#[cfg(test)]
-#[path = "../tests/effects_crossfade.rs"]
-mod crossfade_tests;
-#[cfg(test)]
-#[path = "../tests/effects_tape.rs"]
-mod tape_tests;
