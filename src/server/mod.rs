@@ -56,12 +56,11 @@ impl AppState {
         config.validate()?;
         let codecs = TrackCodecs::new();
         let sources = Arc::new(SourceRegistry::new(
-            &config.lavalink.server.sources,
+            &config.kairo.sources,
             &config.sources,
-            config.lavalink.server.voice_connect_timeout(),
+            config.kairo.voice_connect_timeout(),
         )?);
-        let route_planner =
-            RoutePlanner::build(config.lavalink.server.ratelimit.as_ref())?.map(Arc::new);
+        let route_planner = RoutePlanner::build(config.kairo.ratelimit.as_ref())?.map(Arc::new);
 
         let metrics_endpoint = if config.metrics.prometheus.enabled {
             let endpoint = config.metrics.prometheus.endpoint.trim();
@@ -81,20 +80,18 @@ impl AppState {
             .unwrap_or(1);
 
         Ok(Self {
-            password: config.lavalink.server.password.clone().filter(|p| !p.is_empty()),
+            password: config.kairo.password.clone().filter(|p| !p.is_empty()),
             start: Instant::now(),
             cores,
             cpu: Arc::new(CpuSampler::new()),
             sources,
             codecs: Arc::new(codecs),
-            filter_policy: FilterPolicy::configured(&config.lavalink.server.filters),
+            filter_policy: FilterPolicy::configured(&config.kairo.filters),
             default_crossfade: config.crossfade.to_engine(),
-            opus_bitrate: config.lavalink.server.opus_bitrate(),
-            player_update_interval: Duration::from_secs(
-                config.lavalink.server.player_update_interval.max(1),
-            ),
-            voice_connect_timeout: config.lavalink.server.voice_connect_timeout(),
-            sessions: Arc::new(SessionStore::new(config.lavalink.server.session_timeout)),
+            opus_bitrate: config.kairo.opus_bitrate(),
+            player_update_interval: Duration::from_secs(config.kairo.player_update_interval.max(1)),
+            voice_connect_timeout: config.kairo.voice_connect_timeout(),
+            sessions: Arc::new(SessionStore::new(config.kairo.session_timeout)),
             scheduler: build_scheduler(),
             route_planner,
             metrics_endpoint,

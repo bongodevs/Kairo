@@ -66,7 +66,7 @@ impl SourceContext {
 /// Uniform interface implemented by each audio source backend.
 #[async_trait]
 pub trait AudioSource: Send + Sync {
-    /// Canonical source name (`TrackInfo.source_name` and `[lavalink.server.sources]`).
+    /// Canonical source name (`TrackInfo.source_name` and `[kairo.sources]`).
     fn name(&self) -> &'static str;
 
     /// Mirror query templates when this source delegates playback to playable backends.

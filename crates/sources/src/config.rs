@@ -88,7 +88,7 @@ impl SourcesConfig {
     }
 }
 
-/// Enable/disable flags from `[lavalink.server.sources]`, merged onto built-in defaults.
+/// Enable/disable flags from `[kairo.sources]`, merged onto built-in defaults.
 #[derive(Debug, Clone)]
 pub struct AudioSourcesConfig(BTreeMap<String, bool>);
 
