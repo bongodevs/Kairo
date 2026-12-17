@@ -35,6 +35,7 @@ http = true
 local = false
 jiosaavn = true
 spotify = true
+gaana = true
 
 # Optional track crossfade and gapless defaults.
 # [crossfade]
@@ -60,6 +61,17 @@ albumLoadLimit = 6
 enabled = true
 # secretKey = "12345678"
 artistTopTracks = 20
+
+# Gaana source (`gaana.com/{song,album,playlist,artist}` URLs and `gnsearch:`), plays via HLS.
+[sources.gaana]
+enabled = true
+# streamKey = "16-byte-key"
+# streamIv = "16-byte-iv"
+streamQuality = "high"
+searchLimit = 10
+playlistLoadLimit = 50
+albumLoadLimit = 50
+artistLoadLimit = 20
 
 # Outbound proxy for the generic HTTP source. A blank `proxyHost` disables it.
 # [kairo.httpConfig]
