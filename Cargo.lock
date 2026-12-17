@@ -1561,7 +1561,7 @@ dependencies = [
 
 [[package]]
 name = "kairo"
-version = "4.8.11"
+version = "4.8.12"
 dependencies = [
  "axum",
  "bytes",
