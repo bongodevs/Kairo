@@ -1,18 +1,69 @@
+use std::fmt;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use kairo_core::ExceptionSeverity;
 use kairo_core::track::{Playlist, Track};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use songbird::input::Input;
 
 use super::model::{self, ApiResponse, MAX_TRACKS, MediaResponse};
 use super::router::{self, RouteKind};
-use crate::config::{JioSaavnConfig, SourcesConfig};
+use crate::config::{SourceConfigError, SourcesConfig};
 use crate::source::{AudioSource, LoadOutcome, SourceContext};
 
 const DEFAULT_ENDPOINT: &str = "https://www.jiosaavn.com/api.php";
+
+#[derive(Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct JioSaavnConfig {
+    pub enabled: bool,
+    pub secret_key: Option<String>,
+    pub endpoint: Option<String>,
+    pub artist_top_tracks: usize,
+}
+
+impl Default for JioSaavnConfig {
+    fn default() -> Self {
+        Self { enabled: true, secret_key: None, endpoint: None, artist_top_tracks: 20 }
+    }
+}
+
+impl fmt::Debug for JioSaavnConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JioSaavnConfig")
+            .field("enabled", &self.enabled)
+            .field("secret_key", &self.secret_key.as_ref().map(|_| "<redacted>"))
+            .field("endpoint", &self.endpoint)
+            .field("artist_top_tracks", &self.artist_top_tracks)
+            .finish()
+    }
+}
+
+impl JioSaavnConfig {
+    fn validate(&self) -> Result<(), SourceConfigError> {
+        if let Some(key) = &self.secret_key
+            && key.len() != 8
+        {
+            return Err(SourceConfigError::new(
+                model::SOURCE,
+                "secretKey must contain exactly 8 UTF-8 bytes",
+            ));
+        }
+        if let Some(endpoint) = &self.endpoint
+            && (!(endpoint.starts_with("http://") || endpoint.starts_with("https://"))
+                || endpoint.chars().any(char::is_whitespace))
+        {
+            return Err(SourceConfigError::new(
+                model::SOURCE,
+                "endpoint must be an http or https URL without whitespace",
+            ));
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 enum Collection {
@@ -27,9 +78,25 @@ pub struct JioSaavnSource {
     artist_top_tracks: usize,
 }
 
-pub(crate) fn build(cfg: &SourcesConfig, ctx: &SourceContext) -> Option<Box<dyn AudioSource>> {
-    JioSaavnSource::with_client(&cfg.jiosaavn, ctx.http().clone())
-        .map(|source| Box::new(source) as Box<dyn AudioSource>)
+pub(crate) fn build(
+    cfg: &SourcesConfig,
+    ctx: &SourceContext,
+) -> Result<Option<JioSaavnSource>, SourceConfigError> {
+    let mut jiosaavn_cfg = cfg
+        .section::<JioSaavnConfig>(model::SOURCE)
+        .unwrap_or_else(|err| {
+            tracing::warn!(%err, "invalid [sources.jiosaavn] config; using defaults");
+            None
+        })
+        .unwrap_or_default();
+    if jiosaavn_cfg.secret_key.is_none()
+        && let Ok(env_key) = std::env::var("KAIRO_JIOSAAVN_SECRET_KEY")
+        && !env_key.is_empty()
+    {
+        jiosaavn_cfg.secret_key = Some(env_key);
+    }
+    jiosaavn_cfg.validate()?;
+    Ok(JioSaavnSource::with_client(&jiosaavn_cfg, ctx.http().clone()))
 }
 
 impl JioSaavnSource {

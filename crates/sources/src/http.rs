@@ -2,19 +2,18 @@ use async_trait::async_trait;
 use kairo_core::track::Track;
 use songbird::input::Input;
 
-use crate::config::SourcesConfig;
 use crate::source::{AudioSource, LoadOutcome, SourceContext};
 
 pub(crate) struct HttpSource;
-
-pub(crate) fn build(_: &SourcesConfig, _: &SourceContext) -> Option<Box<dyn AudioSource>> {
-    Some(Box::new(HttpSource))
-}
 
 #[async_trait]
 impl AudioSource for HttpSource {
     fn name(&self) -> &'static str {
         "http"
+    }
+
+    fn is_fallback(&self) -> bool {
+        true
     }
 
     fn can_handle(&self, identifier: &str) -> bool {

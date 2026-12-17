@@ -16,19 +16,8 @@ use std::time::Duration;
 use kairo_core::track::Track;
 use songbird::input::Input;
 
-pub use self::config::{
-    AudioSourcesConfig, JioSaavnConfig, SourceConfigError, SourcesConfig, SpotifyConfig,
-};
-use self::source::SourceBuilder;
+pub use self::config::{AudioSourcesConfig, SourceConfigError, SourcesConfig};
 pub use self::source::{AudioSource, LoadOutcome, SourceContext};
-
-/// Registered built-in sources, with catch-all `local` and `http` last so providers match URLs first.
-const BUILTIN_SOURCES: &[(&str, SourceBuilder)] = &[
-    ("jiosaavn", jiosaavn::build),
-    ("spotify", spotify::build),
-    ("local", local::build),
-    ("http", http::build),
-];
 
 /// Registry managing all active `AudioSource` backends and their shared transport context.
 pub struct SourceRegistry {
@@ -36,6 +25,7 @@ pub struct SourceRegistry {
     mirrors: Vec<String>,
     sources: Vec<Box<dyn AudioSource>>,
     by_name: HashMap<&'static str, usize>,
+    known: Vec<&'static str>,
 }
 
 impl SourceRegistry {
@@ -44,37 +34,66 @@ impl SourceRegistry {
         sources_config: &SourcesConfig,
         timeout: Duration,
     ) -> Result<Self, SourceConfigError> {
-        sources_config.validate()?;
         let mut registry = Self {
             ctx: SourceContext::new(timeout),
             mirrors: sources_config.mirrors.clone(),
-            sources: Vec::with_capacity(BUILTIN_SOURCES.len()),
-            by_name: HashMap::with_capacity(BUILTIN_SOURCES.len()),
+            sources: Vec::new(),
+            by_name: HashMap::new(),
+            known: Vec::new(),
         };
-        for &(name, build) in BUILTIN_SOURCES {
-            if enabled.is_enabled(name)
-                && let Some(source) = build(sources_config, &registry.ctx)
-            {
-                registry.register(source);
-            }
-        }
+        registry.register_builtins(enabled, sources_config)?;
         Ok(registry)
     }
 
-    /// Registers or replaces an `AudioSource` at runtime, keeping `local`/`http` fallbacks last.
+    fn register_builtins(
+        &mut self,
+        enabled: &AudioSourcesConfig,
+        cfg: &SourcesConfig,
+    ) -> Result<(), SourceConfigError> {
+        self.try_mount("jiosaavn", enabled, |ctx| jiosaavn::build(cfg, ctx))?;
+        self.mount("spotify", enabled, |ctx| spotify::build(cfg, ctx));
+        self.mount("local", enabled, |_| Some(local::LocalSource));
+        self.mount("http", enabled, |_| Some(http::HttpSource));
+        Ok(())
+    }
+
+    fn mount<S: AudioSource + 'static>(
+        &mut self,
+        name: &'static str,
+        enabled: &AudioSourcesConfig,
+        build: impl FnOnce(&SourceContext) -> Option<S>,
+    ) {
+        let _ = self.try_mount(name, enabled, |ctx| Ok(build(ctx)));
+    }
+
+    fn try_mount<S: AudioSource + 'static>(
+        &mut self,
+        name: &'static str,
+        enabled: &AudioSourcesConfig,
+        build: impl FnOnce(&SourceContext) -> Result<Option<S>, SourceConfigError>,
+    ) -> Result<(), SourceConfigError> {
+        if !self.known.contains(&name) {
+            self.known.push(name);
+        }
+        if enabled.is_enabled(name)
+            && let Some(source) = build(&self.ctx)?
+        {
+            self.register(Box::new(source));
+        }
+        Ok(())
+    }
+
+    /// Registers or replaces an `AudioSource`, placing catch-all fallbacks (`local`, `http`) last.
     pub fn register(&mut self, source: Box<dyn AudioSource>) {
         let name = source.name();
         if let Some(&idx) = self.by_name.get(name) {
             self.sources[idx] = source;
             return;
         }
-        let insert_at = if matches!(name, "local" | "http") {
+        let insert_at = if source.is_fallback() {
             self.sources.len()
         } else {
-            self.sources
-                .iter()
-                .position(|s| matches!(s.name(), "local" | "http"))
-                .unwrap_or(self.sources.len())
+            self.sources.iter().position(|s| s.is_fallback()).unwrap_or(self.sources.len())
         };
         self.sources.insert(insert_at, source);
         self.by_name.clear();
@@ -130,6 +149,13 @@ impl SourceRegistry {
             if let Some(resolved) = mirror::pick_candidate(target, outcome, &target.source_name) {
                 return Ok(resolved);
             }
+            tracing::debug!(
+                source = backend.name(),
+                %query,
+                title = %target.title,
+                author = %target.author,
+                "mirror candidate validation found no matching track"
+            );
         }
         Err(format!("no playable mirror found for {} - {}", target.title, target.author))
     }
@@ -154,7 +180,7 @@ impl SourceRegistry {
         if let Some(&idx) = self.by_name.get(name) {
             return Ok(self.sources[idx].as_ref());
         }
-        if BUILTIN_SOURCES.iter().any(|&(known, _)| known == name) {
+        if self.known.contains(&name) {
             Err(format!("{name} source is disabled"))
         } else {
             Err(format!("unknown source: {name}"))
