@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use kairo_core::ExceptionSeverity;
-use kairo_core::track::codec::TrackCodecs;
 use kairo_core::track::{Playlist, Track};
 use songbird::input::{File as SongbirdFile, HttpClient, HttpRequest, Input};
 
@@ -70,14 +69,6 @@ impl SourceContext {
 pub trait AudioSource: Send + Sync {
     /// Canonical source name (`TrackInfo.source_name` and `[lavalink.server.sources]`).
     fn name(&self) -> &'static str;
-
-    /// Catch-all sources (generic HTTP/local) run only after specialized providers decline.
-    fn is_catch_all(&self) -> bool {
-        false
-    }
-
-    /// Registers custom binary track payload codecs when this source is active.
-    fn register_codec(&self, _codecs: &mut TrackCodecs) {}
 
     /// Fast pre-check before `load` runs network or disk I/O.
     fn can_handle(&self, identifier: &str) -> bool;

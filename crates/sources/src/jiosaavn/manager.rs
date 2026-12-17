@@ -2,13 +2,11 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use kairo_core::ExceptionSeverity;
-use kairo_core::track::codec::TrackCodecs;
 use kairo_core::track::{Playlist, Track};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use songbird::input::Input;
 
-use super::codec::JioSaavnCodec;
 use super::model::{self, ApiResponse, MAX_TRACKS, MediaResponse};
 use super::router::{self, RouteKind};
 use crate::config::{JioSaavnConfig, SourcesConfig};
@@ -255,10 +253,6 @@ impl JioSaavnSource {
 impl AudioSource for JioSaavnSource {
     fn name(&self) -> &'static str {
         model::SOURCE
-    }
-
-    fn register_codec(&self, codecs: &mut TrackCodecs) {
-        let _ = codecs.register(JioSaavnCodec);
     }
 
     fn can_handle(&self, identifier: &str) -> bool {

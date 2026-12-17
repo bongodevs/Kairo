@@ -12,16 +12,15 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use kairo_core::track::Track;
-use kairo_core::track::codec::TrackCodecs;
 use songbird::input::Input;
 
 pub use self::config::{AudioSourcesConfig, JioSaavnConfig, SourceConfigError, SourcesConfig};
 use self::source::SourceBuilder;
 pub use self::source::{AudioSource, LoadOutcome, SourceContext};
 
-/// Registered built-in sources. Add new providers here to wire them automatically.
+/// Registered built-in sources, with catch-all `local` and `http` last so providers match URLs first.
 const BUILTIN_SOURCES: &[(&str, SourceBuilder)] =
-    &[("http", http::build), ("local", local::build), ("jiosaavn", jiosaavn::build)];
+    &[("jiosaavn", jiosaavn::build), ("local", local::build), ("http", http::build)];
 
 /// Registry managing all active `AudioSource` backends and their shared transport context.
 pub struct SourceRegistry {
@@ -35,7 +34,6 @@ impl SourceRegistry {
         enabled: &AudioSourcesConfig,
         sources_config: &SourcesConfig,
         timeout: Duration,
-        codecs: &mut TrackCodecs,
     ) -> Result<Self, SourceConfigError> {
         sources_config.validate()?;
         let mut registry = Self {
@@ -47,21 +45,31 @@ impl SourceRegistry {
             if enabled.is_enabled(name)
                 && let Some(source) = build(sources_config, &registry.ctx)
             {
-                registry.register(source, codecs);
+                registry.register(source);
             }
         }
         Ok(registry)
     }
 
-    /// Registers or replaces a custom `AudioSource` at runtime (useful for extensions and tests).
-    pub fn register(&mut self, source: Box<dyn AudioSource>, codecs: &mut TrackCodecs) {
-        source.register_codec(codecs);
+    /// Registers or replaces an `AudioSource` at runtime, keeping `local`/`http` fallbacks last.
+    pub fn register(&mut self, source: Box<dyn AudioSource>) {
         let name = source.name();
         if let Some(&idx) = self.by_name.get(name) {
             self.sources[idx] = source;
+            return;
+        }
+        let insert_at = if matches!(name, "local" | "http") {
+            self.sources.len()
         } else {
-            self.by_name.insert(name, self.sources.len());
-            self.sources.push(source);
+            self.sources
+                .iter()
+                .position(|s| matches!(s.name(), "local" | "http"))
+                .unwrap_or(self.sources.len())
+        };
+        self.sources.insert(insert_at, source);
+        self.by_name.clear();
+        for (idx, src) in self.sources.iter().enumerate() {
+            self.by_name.insert(src.name(), idx);
         }
     }
 
@@ -71,13 +79,8 @@ impl SourceRegistry {
     }
 
     pub async fn load(&self, identifier: &str) -> LoadOutcome {
-        // Specific providers run first so catch-all HTTP/local handlers cannot shadow URLs.
-        for catch_all in [false, true] {
-            if let Some(source) = self
-                .sources
-                .iter()
-                .find(|s| s.is_catch_all() == catch_all && s.can_handle(identifier))
-            {
+        for source in &self.sources {
+            if source.can_handle(identifier) {
                 return source.load(identifier, &self.ctx).await;
             }
         }

@@ -17,10 +17,6 @@ impl AudioSource for HttpSource {
         "http"
     }
 
-    fn is_catch_all(&self) -> bool {
-        true
-    }
-
     fn can_handle(&self, identifier: &str) -> bool {
         identifier.starts_with("http://") || identifier.starts_with("https://")
     }

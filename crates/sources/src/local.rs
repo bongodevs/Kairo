@@ -19,10 +19,6 @@ impl AudioSource for LocalSource {
         "local"
     }
 
-    fn is_catch_all(&self) -> bool {
-        true
-    }
-
     fn can_handle(&self, identifier: &str) -> bool {
         let path = identifier.strip_prefix("file://").unwrap_or(identifier);
         Path::new(path).is_file()
