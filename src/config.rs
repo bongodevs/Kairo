@@ -17,7 +17,7 @@ use crate::players::settings::resolve_crossfade_durations;
 #[serde(default)]
 pub struct Config {
     pub server: ServerConfig,
-    pub lavalink: LavalinkConfig,
+    pub kairo: EngineConfig,
     pub metrics: MetricsConfig,
     pub logging: LoggingConfig,
     pub sources: SourcesConfig,
@@ -42,12 +42,6 @@ impl Default for ServerConfig {
 #[serde(default)]
 pub struct Http2Config {
     pub enabled: bool,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct LavalinkConfig {
-    pub server: EngineConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]

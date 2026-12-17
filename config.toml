@@ -8,7 +8,7 @@ port = 2333
 [server.http2]
 enabled = false
 
-[lavalink.server]
+[kairo]
 password = "youshallnotpass"
 playerUpdateInterval = 5
 # The reference's native sender queue; Kairo has no equivalent queue and warns if this is set.
@@ -24,13 +24,13 @@ resamplingQuality = "LOW"
 useSeekGhosting = true
 sessionTimeout = 60
 
-# Upstream HTTP timeouts `lavalink.server.timeouts` defaults.
-# [lavalink.server.timeouts]
+# Upstream HTTP timeouts `kairo.timeouts` defaults.
+# [kairo.timeouts]
 # connectTimeoutMs = 3000
 # connectionRequestTimeoutMs = 3000
 # socketTimeoutMs = 3000
 
-[lavalink.server.sources]
+[kairo.sources]
 http = true
 local = false
 jiosaavn = true
@@ -62,14 +62,14 @@ enabled = true
 artistTopTracks = 20
 
 # Outbound proxy for the generic HTTP source. A blank `proxyHost` disables it.
-# [lavalink.server.httpConfig]
+# [kairo.httpConfig]
 # proxyHost = "localhost"
 # proxyPort = 3128
 # proxyUser = ""
 # proxyPassword = ""
 
 # Outbound IP rotation for source requests, matching the reference's route planner.
-# [lavalink.server.ratelimit]
+# [kairo.ratelimit]
 # ipBlocks = ["192.0.2.0/24"]
 # excludedIps = []
 # strategy = "RotateOnBan" # RotateOnBan | LoadBalance | NanoSwitch | RotatingNanoSwitch
