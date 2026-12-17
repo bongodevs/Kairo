@@ -70,6 +70,11 @@ pub trait AudioSource: Send + Sync {
     /// Canonical source name (`TrackInfo.source_name` and `[lavalink.server.sources]`).
     fn name(&self) -> &'static str;
 
+    /// Mirror query templates when this source delegates playback to playable backends.
+    fn mirror_providers(&self) -> Option<&[String]> {
+        None
+    }
+
     /// Fast pre-check before `load` runs network or disk I/O.
     fn can_handle(&self, identifier: &str) -> bool;
 

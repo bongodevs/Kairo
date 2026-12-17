@@ -43,6 +43,10 @@ jiosaavn = true
 # curve = "sCurve" # linear | exp | log | sCurve | sinusoidal
 # gapless = true
 
+# Mirror resolution order (`%ISRC%`, `%QUERY%`) for metadata-only sources (per-source override: `[sources.<name>].mirrors`).
+# [sources]
+# mirrors = ["ytsearch:\"%ISRC%\"", "ytsearch:%QUERY%", "jssearch:%QUERY%"]
+
 # Direct JioSaavn source configuration (set `secretKey` for direct full-track DES decryption).
 [sources.jiosaavn]
 enabled = true
