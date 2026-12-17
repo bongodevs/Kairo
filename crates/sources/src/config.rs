@@ -4,9 +4,6 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-const DEFAULT_ENABLED_SOURCES: &[(&str, bool)] =
-    &[("jiosaavn", true), ("spotify", true), ("local", false), ("http", true)];
-
 /// Shared `[sources.<name>]` settings reused by every provider backend.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -88,29 +85,14 @@ impl SourcesConfig {
     }
 }
 
-/// Enable/disable flags from `[kairo.sources]`, merged onto built-in defaults.
-#[derive(Debug, Clone)]
+/// Enable/disable flags from `[kairo.sources]`. Any unmentioned built-in except `local` defaults on.
+#[derive(Debug, Default, Clone, Deserialize)]
 pub struct AudioSourcesConfig(BTreeMap<String, bool>);
-
-impl Default for AudioSourcesConfig {
-    fn default() -> Self {
-        Self(DEFAULT_ENABLED_SOURCES.iter().map(|&(name, on)| (name.to_owned(), on)).collect())
-    }
-}
-
-impl<'de> Deserialize<'de> for AudioSourcesConfig {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let overrides = BTreeMap::<String, bool>::deserialize(deserializer)?;
-        let mut map = Self::default().0;
-        map.extend(overrides);
-        Ok(Self(map))
-    }
-}
 
 impl AudioSourcesConfig {
     #[must_use]
     pub fn is_enabled(&self, name: &str) -> bool {
-        self.0.get(name).copied().unwrap_or(false)
+        self.0.get(name).copied().unwrap_or(name != "local")
     }
 }
 

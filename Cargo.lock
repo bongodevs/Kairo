@@ -1971,9 +1971,11 @@ dependencies = [
 name = "kairo-sources"
 version = "0.1.0"
 dependencies = [
+ "aes 0.8.4",
  "async-trait",
  "base64 0.22.1",
  "des",
+ "futures-util",
  "kairo-core",
  "regex",
  "reqwest 0.13.5",
@@ -1982,6 +1984,7 @@ dependencies = [
  "serde_json",
  "songbird",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
 ]
 
