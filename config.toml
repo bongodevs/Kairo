@@ -34,6 +34,7 @@ sessionTimeout = 60
 http = true
 local = false
 jiosaavn = true
+spotify = true
 
 # Optional track crossfade and gapless defaults.
 # [crossfade]
@@ -44,8 +45,15 @@ jiosaavn = true
 # gapless = true
 
 # Mirror resolution order (`%ISRC%`, `%QUERY%`) for metadata-only sources (per-source override: `[sources.<name>].mirrors`).
-# [sources]
-# mirrors = ["ytsearch:\"%ISRC%\"", "ytsearch:%QUERY%", "jssearch:%QUERY%"]
+[sources]
+mirrors = ["jssearch:%QUERY%"]
+
+# Spotify metadata source (open.spotify.com URLs, spsearch:, sprec:, spprev:), plays via mirrors.
+[sources.spotify]
+enabled = true
+# spDc = ""
+playlistLoadLimit = 6
+albumLoadLimit = 6
 
 # Direct JioSaavn source configuration (set `secretKey` for direct full-track DES decryption).
 [sources.jiosaavn]

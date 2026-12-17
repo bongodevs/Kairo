@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod jiosaavn;
+pub mod spotify;
 
 mod http;
 mod local;
@@ -15,13 +16,19 @@ use std::time::Duration;
 use kairo_core::track::Track;
 use songbird::input::Input;
 
-pub use self::config::{AudioSourcesConfig, JioSaavnConfig, SourceConfigError, SourcesConfig};
+pub use self::config::{
+    AudioSourcesConfig, JioSaavnConfig, SourceConfigError, SourcesConfig, SpotifyConfig,
+};
 use self::source::SourceBuilder;
 pub use self::source::{AudioSource, LoadOutcome, SourceContext};
 
 /// Registered built-in sources, with catch-all `local` and `http` last so providers match URLs first.
-const BUILTIN_SOURCES: &[(&str, SourceBuilder)] =
-    &[("jiosaavn", jiosaavn::build), ("local", local::build), ("http", http::build)];
+const BUILTIN_SOURCES: &[(&str, SourceBuilder)] = &[
+    ("jiosaavn", jiosaavn::build),
+    ("spotify", spotify::build),
+    ("local", local::build),
+    ("http", http::build),
+];
 
 /// Registry managing all active `AudioSource` backends and their shared transport context.
 pub struct SourceRegistry {

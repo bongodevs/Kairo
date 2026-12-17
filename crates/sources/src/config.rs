@@ -9,6 +9,7 @@ use serde_json::Value;
 #[serde(default, rename_all = "camelCase")]
 pub struct SourcesConfig {
     pub jiosaavn: JioSaavnConfig,
+    pub spotify: SpotifyConfig,
     /// Default ordered mirror query templates (`%ISRC%`, `%QUERY%`) for metadata-only sources.
     pub mirrors: Vec<String>,
     /// Additional provider config tables (`[sources.<name>]`), parsed lazily per source.
@@ -20,6 +21,7 @@ impl Default for SourcesConfig {
     fn default() -> Self {
         Self {
             jiosaavn: JioSaavnConfig::default(),
+            spotify: SpotifyConfig::default(),
             mirrors: vec![
                 String::from("ytsearch:\"%ISRC%\""),
                 String::from("ytsearch:%QUERY%"),
@@ -54,6 +56,9 @@ impl SourcesConfig {
     /// Returns mirror templates configured under `[sources.<name>].mirrors`, or global defaults.
     #[must_use]
     pub fn mirrors_for(&self, name: &str) -> Vec<String> {
+        if name == "spotify" && !self.spotify.mirrors.is_empty() {
+            return self.spotify.mirrors.clone();
+        }
         #[derive(Deserialize)]
         struct Override {
             #[serde(default)]
@@ -94,19 +99,54 @@ impl fmt::Debug for JioSaavnConfig {
     }
 }
 
+#[derive(Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SpotifyConfig {
+    pub enabled: bool,
+    pub sp_dc: Option<String>,
+    pub playlist_load_limit: usize,
+    pub album_load_limit: usize,
+    pub mirrors: Vec<String>,
+}
+
+impl Default for SpotifyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            sp_dc: None,
+            playlist_load_limit: 6,
+            album_load_limit: 6,
+            mirrors: Vec::new(),
+        }
+    }
+}
+
+impl fmt::Debug for SpotifyConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SpotifyConfig")
+            .field("enabled", &self.enabled)
+            .field("sp_dc", &self.sp_dc.as_ref().map(|_| "<redacted>"))
+            .field("playlist_load_limit", &self.playlist_load_limit)
+            .field("album_load_limit", &self.album_load_limit)
+            .field("mirrors", &self.mirrors)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AudioSourcesConfig {
     pub http: bool,
     pub local: bool,
     pub jiosaavn: bool,
+    pub spotify: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, bool>,
 }
 
 impl Default for AudioSourcesConfig {
     fn default() -> Self {
-        Self { http: true, local: false, jiosaavn: true, extra: BTreeMap::new() }
+        Self { http: true, local: false, jiosaavn: true, spotify: true, extra: BTreeMap::new() }
     }
 }
 
@@ -117,6 +157,7 @@ impl AudioSourcesConfig {
             "http" => self.http,
             "local" => self.local,
             "jiosaavn" => self.jiosaavn,
+            "spotify" => self.spotify,
             _ => self.extra.get(name).copied().unwrap_or(false),
         }
     }
