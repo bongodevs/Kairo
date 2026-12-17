@@ -31,9 +31,9 @@ git = "https://github.com/bongodevs/player"
 tag = "v0.1.15"
 
 [dependencies.sources]
-version = "0.1.35"
+version = "0.1.36"
 git = "https://github.com/bongodevs/sources"
-tag = "v0.1.35"
+tag = "v0.1.36"
 
 [dependencies.voice]
 version = "0.1.14"
