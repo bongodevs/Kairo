@@ -54,12 +54,11 @@ impl AppState {
     pub(crate) async fn from_config(config: &Config) -> anyhow::Result<Self> {
         let _ = rustls_rustcrypto::provider().install_default();
         config.validate()?;
-        let mut codecs = TrackCodecs::new();
+        let codecs = TrackCodecs::new();
         let sources = Arc::new(SourceRegistry::new(
             &config.lavalink.server.sources,
             &config.sources,
             config.lavalink.server.voice_connect_timeout(),
-            &mut codecs,
         )?);
         let route_planner =
             RoutePlanner::build(config.lavalink.server.ratelimit.as_ref())?.map(Arc::new);

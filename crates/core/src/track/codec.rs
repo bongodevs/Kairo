@@ -193,7 +193,7 @@ impl TrackCodecs {
         entries.insert(String::from("kairo"), Box::new(EmptySourceCodec::new("kairo")));
         entries.insert(String::from("http"), Box::new(ProbeCodec("http")));
         entries.insert(String::from("local"), Box::new(ProbeCodec("local")));
-        Self { entries, fallback: None }
+        Self { entries, fallback: Some(Box::new(ExtendedTrackCodec)) }
     }
 
     pub fn register(
@@ -347,5 +347,46 @@ impl SourcePayloadCodec for OpaqueSourceCodec {
     ) -> Result<(SourceData, Map<String, Value>), TrackCodecError> {
         let payload = payload.get(..self.payload_length).ok_or(TrackCodecError::Truncated)?;
         Ok((SourceData::Opaque(Arc::from(payload)), Map::new()))
+    }
+}
+
+struct ExtendedTrackCodec;
+
+impl SourcePayloadCodec for ExtendedTrackCodec {
+    fn encode(
+        &self,
+        data: &SourceData,
+        plugin_info: &Map<String, Value>,
+    ) -> Result<Vec<u8>, TrackCodecError> {
+        if !matches!(data, SourceData::None) {
+            return Err(TrackCodecError::WrongSourceData);
+        }
+        let mut writer = SourcePayloadWriter::new();
+        for key in ["albumName", "albumUrl", "artistUrl", "artistArtworkUrl", "previewUrl"] {
+            writer.optional_text(plugin_info.get(key).and_then(Value::as_str))?;
+        }
+        writer.boolean(plugin_info.get("isPreview").and_then(Value::as_bool).unwrap_or(false));
+        Ok(writer.finish())
+    }
+
+    fn decode(
+        &self,
+        payload: &[u8],
+        _info: &TrackInfo,
+    ) -> Result<(SourceData, Map<String, Value>), TrackCodecError> {
+        if payload.is_empty() {
+            return Ok((SourceData::None, Map::new()));
+        }
+        let mut reader = SourcePayloadReader::new(payload);
+        let mut plugin_info = Map::new();
+        for key in ["albumName", "albumUrl", "artistUrl", "artistArtworkUrl", "previewUrl"] {
+            let value = reader.optional_text()?.map_or(Value::Null, Value::String);
+            plugin_info.insert(key.to_owned(), value);
+        }
+        plugin_info.insert(String::from("isPreview"), Value::Bool(reader.boolean()?));
+        if reader.consumed() != payload.len() {
+            return Err(TrackCodecError::WrongSourceData);
+        }
+        Ok((SourceData::None, plugin_info))
     }
 }
