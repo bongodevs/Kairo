@@ -66,7 +66,6 @@ pub fn print(cfg: &LoggingConfig) {
         ("Rust", env!("KAIRO_RUSTC_VERSION").to_string()),
         ("Cores", cores),
         ("Platform", format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH)),
-        ("Audio", env!("KAIRO_PLAYER_VERSION").to_string()),
         ("Driver", env!("KAIRO_VOICE_VERSION").to_string()),
     ];
 
