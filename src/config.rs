@@ -5,7 +5,7 @@ use std::{fmt, fs, io};
 
 use kairo_filter::CrossfadeOptions;
 pub use kairo_sources::config::{
-    AudioSourcesConfig, JioSaavnConfig, SourceConfigError as ConfigValidationError, SourcesConfig,
+    AudioSourcesConfig, SourceConfigError as ConfigValidationError, SourcesConfig,
 };
 use serde::Deserialize;
 
@@ -337,24 +337,13 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let raw = fs::read_to_string(path)
             .map_err(|source| ConfigError::Read { path: path.to_path_buf(), source })?;
-        let mut config: Self = toml::from_str(&raw)
+        let config: Self = toml::from_str(&raw)
             .map_err(|source| ConfigError::Parse { path: path.to_path_buf(), source })?;
-        if config.sources.jiosaavn.secret_key.is_none()
-            && let Ok(env_key) = std::env::var("KAIRO_JIOSAAVN_SECRET_KEY")
-            && !env_key.is_empty()
-        {
-            config.sources.jiosaavn.secret_key = Some(env_key);
-        }
         config.validate()?;
         Ok(config)
     }
 
-    #[must_use]
-    pub fn jiosaavn_enabled(&self) -> bool {
-        self.lavalink.server.sources.jiosaavn && self.sources.jiosaavn.enabled
-    }
-
     pub fn validate(&self) -> Result<(), ConfigValidationError> {
-        self.sources.validate()
+        Ok(())
     }
 }

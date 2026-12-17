@@ -6,7 +6,6 @@ use kairo_core::ExceptionSeverity;
 use kairo_core::track::{Playlist, Track};
 use songbird::input::{File as SongbirdFile, HttpClient, HttpRequest, Input};
 
-use crate::config::SourcesConfig;
 use crate::probe::probe_input;
 
 #[derive(Debug)]
@@ -78,11 +77,14 @@ pub trait AudioSource: Send + Sync {
     /// Fast pre-check before `load` runs network or disk I/O.
     fn can_handle(&self, identifier: &str) -> bool;
 
+    /// Catch-all fallback sources (`local`, `http`) run only after specific providers decline.
+    fn is_fallback(&self) -> bool {
+        false
+    }
+
     /// Resolves `identifier` into tracks, search results, or playlists.
     async fn load(&self, identifier: &str, ctx: &SourceContext) -> LoadOutcome;
 
     /// Opens a playable Songbird input stream for a previously resolved track.
     async fn open(&self, track: &Track, ctx: &SourceContext) -> Result<Input, String>;
 }
-
-pub(crate) type SourceBuilder = fn(&SourcesConfig, &SourceContext) -> Option<Box<dyn AudioSource>>;
