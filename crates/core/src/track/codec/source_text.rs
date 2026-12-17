@@ -1,9 +1,3 @@
-#[cfg(test)]
-pub(crate) use self::{
-    decode as decode_base64_for_test, encode as encode_base64_for_test,
-    text::write as write_text_for_test,
-};
-
 use super::TrackCodecError;
 
 #[derive(Debug, Default)]

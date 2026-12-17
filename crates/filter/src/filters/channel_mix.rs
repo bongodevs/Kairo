@@ -1,7 +1,3 @@
-#[cfg(test)]
-#[path = "../../tests/filters_channel_mix.rs"]
-mod tests;
-
 use kairo_core::filters::ChannelMixConfig;
 
 use crate::CHANNELS;

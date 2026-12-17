@@ -8,12 +8,14 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use kairo_core::track::Track;
+use kairo_core::track::codec::TrackCodecs;
 use kairo_sources::LoadOutcome;
 
+use super::tracks::{TrackResponse, decode_track, encode_track, to_response as track_to_response};
 use super::{ApiJson, ApiQuery};
-use crate::app::AppState;
-use crate::stats;
-use crate::tracks::{TrackResponse, decode_track, encode_track, to_response as track_to_response};
+use crate::server::AppState;
+use crate::telemetry::stats;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -174,19 +176,9 @@ pub(crate) async fn loadtracks(
             }
         }
         LoadOutcome::Playlist(playlist) => {
-            let source = playlist
-                .tracks()
-                .first()
-                .and_then(|t| t.info())
-                .map_or("unknown", |i| i.source_name.as_str())
-                .to_owned();
+            let source = first_source(playlist.tracks());
             state.search_metrics.record_load(&source, "playlist");
-            let mut tracks = Vec::with_capacity(playlist.tracks().len());
-            for track in playlist.tracks() {
-                if let Ok(encoded) = encode_track(track, &state.codecs) {
-                    tracks.push(encoded);
-                }
-            }
+            let tracks = encode_all(playlist.tracks(), &state.codecs);
             let selected_track =
                 playlist.selected_track_index().and_then(|i| i32::try_from(i).ok()).unwrap_or(-1);
             LoadResponse {
@@ -199,17 +191,8 @@ pub(crate) async fn loadtracks(
             }
         }
         LoadOutcome::Search(list) => {
-            let source = list
-                .first()
-                .and_then(|t| t.info())
-                .map_or("unknown", |i| i.source_name.as_str())
-                .to_owned();
-            let mut tracks = Vec::with_capacity(list.len());
-            for track in &list {
-                if let Ok(encoded) = encode_track(track, &state.codecs) {
-                    tracks.push(encoded);
-                }
-            }
+            let source = first_source(&list);
+            let tracks = encode_all(&list, &state.codecs);
             if tracks.is_empty() {
                 state.search_metrics.record_load(&source, "empty");
                 LoadResponse { load_type: "empty", data: None }
@@ -258,13 +241,9 @@ pub(crate) async fn decodetrack(
     let Some(encoded) = query.encoded_track.or(query.track) else {
         return (StatusCode::BAD_REQUEST, "No track to decode provided").into_response();
     };
-    let Ok(track) = decode_track(&encoded, &state.codecs) else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to decode track").into_response();
-    };
-    let snap = track.snapshot(track.initial_position());
-    match track_to_response(&encoded, &snap) {
-        Ok(res) => Json(res).into_response(),
-        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "Failed to decode track").into_response(),
+    match decode_response(&encoded, &state.codecs) {
+        Some(res) => Json(res).into_response(),
+        None => decode_failed(),
     }
 }
 
@@ -277,17 +256,10 @@ pub(crate) async fn decodetracks(
     }
     let mut out = Vec::with_capacity(encoded_tracks.len());
     for encoded in &encoded_tracks {
-        let Ok(track) = decode_track(encoded, &state.codecs) else {
-            return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to decode track").into_response();
+        let Some(res) = decode_response(encoded, &state.codecs) else {
+            return decode_failed();
         };
-        let snap = track.snapshot(track.initial_position());
-        match track_to_response(encoded, &snap) {
-            Ok(res) => out.push(res),
-            Err(_) => {
-                return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to decode track")
-                    .into_response();
-            }
-        }
+        out.push(res);
     }
     Json(out).into_response()
 }
@@ -336,8 +308,7 @@ pub(crate) async fn routeplanner_free_address(
     ApiJson(body): ApiJson<FreeAddressBody>,
 ) -> Response {
     let Some(planner) = &state.route_planner else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "Can't access disabled route planner")
-            .into_response();
+        return routeplanner_disabled();
     };
     let Ok(addr) = IpAddr::from_str(body.address.trim()) else {
         return (StatusCode::BAD_REQUEST, format!("Invalid address: {}", body.address))
@@ -349,9 +320,30 @@ pub(crate) async fn routeplanner_free_address(
 
 pub(crate) async fn routeplanner_free_all(State(state): State<AppState>) -> Response {
     let Some(planner) = &state.route_planner else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "Can't access disabled route planner")
-            .into_response();
+        return routeplanner_disabled();
     };
     planner.free_all();
     StatusCode::NO_CONTENT.into_response()
+}
+
+fn first_source(tracks: &[Track]) -> String {
+    tracks.first().and_then(|t| t.info()).map_or("unknown", |i| i.source_name.as_str()).to_owned()
+}
+
+fn encode_all(tracks: &[Track], codecs: &TrackCodecs) -> Vec<TrackResponse> {
+    tracks.iter().filter_map(|t| encode_track(t, codecs).ok()).collect()
+}
+
+fn decode_response(encoded: &str, codecs: &TrackCodecs) -> Option<TrackResponse> {
+    let track = decode_track(encoded, codecs).ok()?;
+    let snap = track.snapshot(track.initial_position());
+    track_to_response(encoded, &snap).ok()
+}
+
+fn decode_failed() -> Response {
+    (StatusCode::INTERNAL_SERVER_ERROR, "Failed to decode track").into_response()
+}
+
+fn routeplanner_disabled() -> Response {
+    (StatusCode::INTERNAL_SERVER_ERROR, "Can't access disabled route planner").into_response()
 }

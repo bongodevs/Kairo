@@ -1,3 +1,7 @@
+mod route_planner;
+pub(crate) mod session;
+mod ws;
+
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,17 +15,16 @@ use axum::routing::{get, patch, post};
 use kairo_core::track::codec::TrackCodecs;
 use kairo_filter::CrossfadeOptions;
 use kairo_sources::SourceRegistry;
+use route_planner::RoutePlanner;
+pub(crate) use session::SessionStore;
 use songbird::driver::{Bitrate, Scheduler};
 use tokio::net::TcpListener;
 
 use crate::config::{Config, RequestLoggingConfig};
-use crate::error::error_middleware;
 use crate::players::{FilterPolicy, build_scheduler};
+use crate::rest::error::error_middleware;
 use crate::rest::{api_version_header, auth_middleware, players, request_log_middleware, routes};
-use crate::route_planner::RoutePlanner;
-use crate::session::SessionStore;
-use crate::stats::{CpuSampler, SearchMetrics};
-use crate::ws;
+use crate::telemetry::stats::{CpuSampler, SearchMetrics};
 
 const MAX_REQUEST_BODY: usize = 2 * 1024 * 1024;
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
@@ -140,12 +143,7 @@ pub(crate) fn router(state: AppState) -> Router {
     app.with_state(state)
 }
 
-pub async fn serve(config: &Config) -> anyhow::Result<()> {
-    let (tx, rx) = tokio::sync::watch::channel(false);
-    serve_with_shutdown(config, tx, rx).await
-}
-
-pub async fn serve_with_shutdown(
+pub async fn serve(
     config: &Config,
     shutdown_tx: tokio::sync::watch::Sender<bool>,
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,

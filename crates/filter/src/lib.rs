@@ -14,7 +14,3 @@ pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 /// One 20 ms Opus frame at 48 kHz, per channel.
 pub const FRAME_SAMPLES: usize = 960;
-
-#[cfg(test)]
-#[path = "../tests/support_rss.rs"]
-mod test_rss;

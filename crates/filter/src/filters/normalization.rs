@@ -1,7 +1,3 @@
-#[cfg(test)]
-#[path = "../../tests/filters_normalization.rs"]
-mod tests;
-
 use kairo_core::filters::NormalizationConfig;
 
 use crate::CHANNELS;

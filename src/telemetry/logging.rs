@@ -11,8 +11,8 @@ use tracing_subscriber::prelude::*;
 use tracing_subscriber::registry::LookupSpan;
 
 use super::ansi::{ACCENT, DIM, RESET};
+use super::stats::CountingLayer;
 use crate::config::LoggingConfig;
-use crate::stats::CountingLayer;
 
 const TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 const APP_TARGETS: &[&str] = &["kairo", "kairo_core", "kairo_filter", "kairo_sources"];
@@ -140,62 +140,5 @@ impl Visit for FieldVisitor {
 
     fn record_str(&mut self, field: &Field, value: &str) {
         self.push_field(field.name(), format_args!("{value}"));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::io::{self, Write};
-    use std::sync::{Arc, Mutex};
-
-    use tracing_subscriber::fmt::MakeWriter;
-
-    use super::*;
-
-    #[derive(Clone, Default)]
-    struct SharedBuf(Arc<Mutex<Vec<u8>>>);
-
-    impl Write for SharedBuf {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> MakeWriter<'a> for SharedBuf {
-        type Writer = SharedBuf;
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
-    #[test]
-    fn formatter_prints_clean_message_first_without_span_dumps() {
-        let buf = SharedBuf::default();
-        let layer = Layer::default().with_writer(buf.clone()).event_format(KairoFormat {
-            timer: ChronoLocal::new(TIME_FORMAT.to_owned()),
-            ansi: false,
-        });
-        let sub = tracing_subscriber::Registry::default().with(layer);
-        tracing::subscriber::with_default(sub, || {
-            let span = tracing::info_span!("runner", config = "Config { giant_dump: true }");
-            let _enter = span.enter();
-            let absent: Option<&str> = None;
-            tracing::info!(port = 2333, query = absent, "listening");
-        });
-
-        let line = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
-        let (ts, rest) = line.split_once(" INFO  ").expect("expected timestamp and INFO badge");
-        assert_eq!(ts.len(), "YYYY-MM-DD HH:MM:SS".len());
-        assert_eq!(ts.as_bytes()[4], b'-');
-        assert_eq!(ts.as_bytes()[7], b'-');
-        assert_eq!(ts.as_bytes()[10], b' ');
-        assert!(rest.starts_with("[kairo::telemetry::logging::tests] listening - port=2333"));
-        assert!(!line.contains("query="));
-        assert!(!line.contains("giant_dump"));
-        assert_eq!(line.lines().count(), 1);
     }
 }

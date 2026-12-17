@@ -1,7 +1,3 @@
-#[cfg(test)]
-#[path = "../../tests/filters_low_pass.rs"]
-mod tests;
-
 use kairo_core::filters::LowPassConfig;
 
 use crate::CHANNELS;

@@ -1,7 +1,3 @@
-#[cfg(test)]
-#[path = "../../tests/filters_scale.rs"]
-mod scale_tests;
-
 use std::num::{NonZeroU16, NonZeroU32};
 
 use kairo_core::filters::{FilterError, TimescaleConfig};

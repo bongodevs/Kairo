@@ -1,7 +1,3 @@
-#[cfg(test)]
-#[path = "../../tests/filters_tremolo.rs"]
-mod tests;
-
 use kairo_core::filters::{FilterError, TremoloConfig};
 
 use crate::{CHANNELS, SAMPLE_RATE};
