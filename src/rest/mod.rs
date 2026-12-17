@@ -69,7 +69,13 @@ pub(crate) async fn request_log_middleware(
         .flatten();
 
     if state.request_log.before_request {
-        tracing::info!(%method, %path, ?query, ?remote, "http request started");
+        tracing::info!(
+            %method,
+            %path,
+            query = query.as_deref(),
+            remote = remote.as_deref(),
+            "http request started"
+        );
     }
     let started = Instant::now();
     let response = next.run(req).await;
@@ -77,8 +83,8 @@ pub(crate) async fn request_log_middleware(
     tracing::info!(
         %method,
         %path,
-        ?query,
-        ?remote,
+        query = query.as_deref(),
+        remote = remote.as_deref(),
         status = response.status().as_u16(),
         elapsed_ms,
         "http request completed"

@@ -46,7 +46,7 @@ impl JioSaavnSource {
             return None;
         }
         let secret_key = cfg.secret_key.as_deref().and_then(|raw| raw.as_bytes().try_into().ok());
-        tracing::info!(direct_decrypt = secret_key.is_some(), "jiosaavn source ready");
+        tracing::info!("jiosaavn source ready");
         Some(Self {
             client,
             endpoint: cfg.endpoint.clone().unwrap_or_else(|| String::from(DEFAULT_ENDPOINT)),

@@ -93,10 +93,11 @@ where
             Level::DEBUG => ("DEBUG", "\x1b[34m"),
             Level::TRACE => ("TRACE", "\x1b[35m"),
         };
+        let target = meta.target();
         if self.ansi {
-            write!(writer, " {color}{lvl}{RESET} {ACCENT}[{}]{RESET} ", meta.target())?;
+            write!(writer, " {color}{lvl}{RESET} {ACCENT}[{target}]{RESET} ")?;
         } else {
-            write!(writer, " {lvl} [{}] ", meta.target())?;
+            write!(writer, " {lvl} [{target}] ")?;
         }
 
         let mut visitor = FieldVisitor::default();
@@ -104,9 +105,9 @@ where
         writer.write_str(&visitor.message)?;
         if !visitor.fields.is_empty() {
             if self.ansi {
-                write!(writer, "  {DIM}{}{RESET}", visitor.fields)?;
+                write!(writer, " {DIM}- {}{RESET}", visitor.fields)?;
             } else {
-                write!(writer, "  {}", visitor.fields)?;
+                write!(writer, " - {}", visitor.fields)?;
             }
         }
         writeln!(writer)
@@ -126,7 +127,7 @@ impl FieldVisitor {
             return;
         }
         if !self.fields.is_empty() {
-            self.fields.push_str("  ");
+            self.fields.push(' ');
         }
         let _ = write!(self.fields, "{name}={value}");
     }
@@ -182,7 +183,8 @@ mod tests {
         tracing::subscriber::with_default(sub, || {
             let span = tracing::info_span!("runner", config = "Config { giant_dump: true }");
             let _enter = span.enter();
-            tracing::info!(port = 2333, "listening");
+            let absent: Option<&str> = None;
+            tracing::info!(port = 2333, query = absent, "listening");
         });
 
         let line = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
@@ -191,7 +193,8 @@ mod tests {
         assert_eq!(ts.as_bytes()[4], b'-');
         assert_eq!(ts.as_bytes()[7], b'-');
         assert_eq!(ts.as_bytes()[10], b' ');
-        assert!(rest.starts_with("[kairo::telemetry::logging::tests] listening  port=2333"));
+        assert!(rest.starts_with("[kairo::telemetry::logging::tests] listening - port=2333"));
+        assert!(!line.contains("query="));
         assert!(!line.contains("giant_dump"));
         assert_eq!(line.lines().count(), 1);
     }
