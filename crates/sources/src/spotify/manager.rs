@@ -1,4 +1,3 @@
-use std::fmt;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -42,63 +41,26 @@ pub struct SpotifySource {
     token: Mutex<Option<CachedToken>>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct SpotifyConfig {
-    pub enabled: bool,
-    pub sp_dc: Option<String>,
-    pub playlist_load_limit: usize,
-    pub album_load_limit: usize,
-}
-
-impl Default for SpotifyConfig {
-    fn default() -> Self {
-        Self { enabled: true, sp_dc: None, playlist_load_limit: 6, album_load_limit: 6 }
-    }
-}
-
-impl fmt::Debug for SpotifyConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SpotifyConfig")
-            .field("enabled", &self.enabled)
-            .field("sp_dc", &self.sp_dc.as_ref().map(|_| "<redacted>"))
-            .field("playlist_load_limit", &self.playlist_load_limit)
-            .field("album_load_limit", &self.album_load_limit)
-            .finish()
-    }
+struct SpotifyOptions {
+    sp_dc: Option<String>,
 }
 
 pub(crate) fn build(cfg: &SourcesConfig, ctx: &SourceContext) -> Option<SpotifySource> {
-    let spotify_cfg = cfg
-        .section::<SpotifyConfig>(model::SOURCE)
-        .unwrap_or_else(|err| {
-            tracing::warn!(%err, "invalid [sources.spotify] config; using defaults");
-            None
-        })
-        .unwrap_or_default();
-    SpotifySource::with_client(&spotify_cfg, cfg.mirrors_for(model::SOURCE), ctx.http().clone())
+    let (common, opts) = cfg.provider::<SpotifyOptions>(model::SOURCE)?;
+    tracing::info!("spotify source ready");
+    Some(SpotifySource {
+        client: ctx.http().clone(),
+        sp_dc: opts.sp_dc.filter(|s| !s.trim().is_empty()),
+        playlist_load_limit: common.playlist_load_limit.max(1),
+        album_load_limit: common.album_load_limit.max(1),
+        mirrors: common.mirrors,
+        token: Mutex::new(None),
+    })
 }
 
 impl SpotifySource {
-    fn with_client(
-        cfg: &SpotifyConfig,
-        mirrors: Vec<String>,
-        client: reqwest::Client,
-    ) -> Option<Self> {
-        if !cfg.enabled {
-            return None;
-        }
-        tracing::info!("spotify source ready");
-        Some(Self {
-            client,
-            sp_dc: cfg.sp_dc.clone().filter(|s| !s.trim().is_empty()),
-            playlist_load_limit: cfg.playlist_load_limit.max(1),
-            album_load_limit: cfg.album_load_limit.max(1),
-            mirrors,
-            token: Mutex::new(None),
-        })
-    }
-
     async fn resolve(&self, identifier: &str) -> LoadOutcome {
         let Some(route) = router::route(identifier) else {
             return LoadOutcome::Empty;

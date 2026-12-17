@@ -16,7 +16,9 @@ use std::time::Duration;
 use kairo_core::track::Track;
 use songbird::input::Input;
 
-pub use self::config::{AudioSourcesConfig, SourceConfigError, SourcesConfig};
+pub use self::config::{
+    AudioSourcesConfig, NoOptions, ProviderConfig, SourceConfigError, SourcesConfig,
+};
 pub use self::source::{AudioSource, LoadOutcome, SourceContext};
 
 /// Registry managing all active `AudioSource` backends and their shared transport context.
