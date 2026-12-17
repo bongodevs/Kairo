@@ -7,12 +7,40 @@ use serde_json::Value;
 const DEFAULT_ENABLED_SOURCES: &[(&str, bool)] =
     &[("jiosaavn", true), ("spotify", true), ("local", false), ("http", true)];
 
+/// Shared `[sources.<name>]` settings reused by every provider backend.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProviderConfig {
+    pub enabled: bool,
+    pub playlist_load_limit: usize,
+    pub album_load_limit: usize,
+    #[serde(alias = "artistTopTracks")]
+    pub artist_load_limit: usize,
+    pub mirrors: Vec<String>,
+}
+
+impl Default for ProviderConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            playlist_load_limit: 6,
+            album_load_limit: 6,
+            artist_load_limit: 20,
+            mirrors: Vec::new(),
+        }
+    }
+}
+
+/// Empty options placeholder for providers that only use `ProviderConfig`.
+#[derive(Debug, Default, Deserialize)]
+pub struct NoOptions {}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SourcesConfig {
     /// Default ordered mirror query templates (`%ISRC%`, `%QUERY%`, `%TITLE%`, `%AUTHOR%`).
     pub mirrors: Vec<String>,
-    /// Per-provider config tables (`[sources.<name>]`), parsed lazily per source via `section`.
+    /// Per-provider config tables (`[sources.<name>]`), parsed via `provider`.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -31,25 +59,32 @@ impl Default for SourcesConfig {
 }
 
 impl SourcesConfig {
-    /// Parses an arbitrary `[sources.<name>]` subsection into a provider-specific config struct.
-    pub fn section<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, serde_json::Error> {
-        self.extra.get(name).cloned().map(serde_json::from_value).transpose()
-    }
-
-    /// Returns mirror templates configured under `[sources.<name>].mirrors`, or global defaults.
+    /// Parses `[sources.<name>]` into shared `ProviderConfig` plus provider-specific options `T`.
+    /// Returns `None` if `[sources.<name>].enabled` is `false`.
     #[must_use]
-    pub fn mirrors_for(&self, name: &str) -> Vec<String> {
-        #[derive(Deserialize)]
-        struct Override {
-            #[serde(default)]
-            mirrors: Vec<String>,
+    pub fn provider<T: DeserializeOwned + Default>(
+        &self,
+        name: &str,
+    ) -> Option<(ProviderConfig, T)> {
+        let mut common = ProviderConfig::default();
+        let mut opts = T::default();
+        if let Some(value) = self.extra.get(name) {
+            match serde_json::from_value::<ProviderConfig>(value.clone()) {
+                Ok(parsed) => common = parsed,
+                Err(err) => tracing::warn!(source = name, %err, "invalid common source config"),
+            }
+            match serde_json::from_value::<T>(value.clone()) {
+                Ok(parsed) => opts = parsed,
+                Err(err) => tracing::warn!(source = name, %err, "invalid source options"),
+            }
         }
-        if let Ok(Some(cfg)) = self.section::<Override>(name)
-            && !cfg.mirrors.is_empty()
-        {
-            return cfg.mirrors;
+        if !common.enabled {
+            return None;
         }
-        self.mirrors.clone()
+        if common.mirrors.is_empty() {
+            common.mirrors.clone_from(&self.mirrors);
+        }
+        Some((common, opts))
     }
 }
 

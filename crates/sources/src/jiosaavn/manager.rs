@@ -1,6 +1,3 @@
-use std::fmt;
-use std::time::Duration;
-
 use async_trait::async_trait;
 use kairo_core::ExceptionSeverity;
 use kairo_core::track::{Playlist, Track};
@@ -16,34 +13,21 @@ use crate::source::{AudioSource, LoadOutcome, SourceContext};
 
 const DEFAULT_ENDPOINT: &str = "https://www.jiosaavn.com/api.php";
 
-#[derive(Clone, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct JioSaavnConfig {
-    pub enabled: bool,
-    pub secret_key: Option<String>,
-    pub endpoint: Option<String>,
-    pub artist_top_tracks: usize,
+struct JioSaavnOptions {
+    secret_key: Option<String>,
+    endpoint: Option<String>,
 }
 
-impl Default for JioSaavnConfig {
-    fn default() -> Self {
-        Self { enabled: true, secret_key: None, endpoint: None, artist_top_tracks: 20 }
-    }
-}
-
-impl fmt::Debug for JioSaavnConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("JioSaavnConfig")
-            .field("enabled", &self.enabled)
-            .field("secret_key", &self.secret_key.as_ref().map(|_| "<redacted>"))
-            .field("endpoint", &self.endpoint)
-            .field("artist_top_tracks", &self.artist_top_tracks)
-            .finish()
-    }
-}
-
-impl JioSaavnConfig {
-    fn validate(&self) -> Result<(), SourceConfigError> {
+impl JioSaavnOptions {
+    fn resolve_and_validate(&mut self) -> Result<(), SourceConfigError> {
+        if self.secret_key.is_none()
+            && let Ok(env_key) = std::env::var("KAIRO_JIOSAAVN_SECRET_KEY")
+            && !env_key.is_empty()
+        {
+            self.secret_key = Some(env_key);
+        }
         if let Some(key) = &self.secret_key
             && key.len() != 8
         {
@@ -82,44 +66,21 @@ pub(crate) fn build(
     cfg: &SourcesConfig,
     ctx: &SourceContext,
 ) -> Result<Option<JioSaavnSource>, SourceConfigError> {
-    let mut jiosaavn_cfg = cfg
-        .section::<JioSaavnConfig>(model::SOURCE)
-        .unwrap_or_else(|err| {
-            tracing::warn!(%err, "invalid [sources.jiosaavn] config; using defaults");
-            None
-        })
-        .unwrap_or_default();
-    if jiosaavn_cfg.secret_key.is_none()
-        && let Ok(env_key) = std::env::var("KAIRO_JIOSAAVN_SECRET_KEY")
-        && !env_key.is_empty()
-    {
-        jiosaavn_cfg.secret_key = Some(env_key);
-    }
-    jiosaavn_cfg.validate()?;
-    Ok(JioSaavnSource::with_client(&jiosaavn_cfg, ctx.http().clone()))
+    let Some((common, mut opts)) = cfg.provider::<JioSaavnOptions>(model::SOURCE) else {
+        return Ok(None);
+    };
+    opts.resolve_and_validate()?;
+    let secret_key = opts.secret_key.as_deref().and_then(|raw| raw.as_bytes().try_into().ok());
+    tracing::info!("jiosaavn source ready");
+    Ok(Some(JioSaavnSource {
+        client: ctx.http().clone(),
+        endpoint: opts.endpoint.unwrap_or_else(|| String::from(DEFAULT_ENDPOINT)),
+        secret_key,
+        artist_top_tracks: common.artist_load_limit.min(MAX_TRACKS),
+    }))
 }
 
 impl JioSaavnSource {
-    pub fn from_config(cfg: &JioSaavnConfig, timeout: Duration) -> Option<Self> {
-        let _ = rustls_rustcrypto::provider().install_default();
-        let client = reqwest::Client::builder().timeout(timeout).build().unwrap_or_default();
-        Self::with_client(cfg, client)
-    }
-
-    fn with_client(cfg: &JioSaavnConfig, client: reqwest::Client) -> Option<Self> {
-        if !cfg.enabled {
-            return None;
-        }
-        let secret_key = cfg.secret_key.as_deref().and_then(|raw| raw.as_bytes().try_into().ok());
-        tracing::info!("jiosaavn source ready");
-        Some(Self {
-            client,
-            endpoint: cfg.endpoint.clone().unwrap_or_else(|| String::from(DEFAULT_ENDPOINT)),
-            secret_key,
-            artist_top_tracks: cfg.artist_top_tracks.min(MAX_TRACKS),
-        })
-    }
-
     pub async fn resolve_direct_url(&self, identifier: &str) -> Result<String, String> {
         let key = self.secret_key.as_ref().ok_or_else(|| {
             String::from("JioSaavn secretKey is not configured for direct stream decryption")
