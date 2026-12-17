@@ -13,7 +13,6 @@ fn main() {
         built.and_then(|duration| i64::try_from(duration.as_millis()).ok()).unwrap_or(-1);
     let build_time =
         built.map_or_else(|| "unknown".into(), |duration| utc_timestamp(duration.as_secs()));
-    let player_version = locked_version("kairo-audio").unwrap_or_else(|| "unknown".into());
     let voice_version = locked_version("songbird").unwrap_or_else(|| "unknown".into());
     let rustc_version = command("rustc", &["--version"]).unwrap_or_else(|| "unknown".into());
 
@@ -22,7 +21,6 @@ fn main() {
     println!("cargo:rustc-env=KAIRO_GIT_COMMIT_TIME_UNIX_MS={commit_time_ms}");
     println!("cargo:rustc-env=KAIRO_BUILD_TIME={build_time}");
     println!("cargo:rustc-env=KAIRO_BUILD_TIME_UNIX_MS={build_time_ms}");
-    println!("cargo:rustc-env=KAIRO_PLAYER_VERSION={player_version}");
     println!("cargo:rustc-env=KAIRO_VOICE_VERSION={voice_version}");
     println!("cargo:rustc-env=KAIRO_RUSTC_VERSION={rustc_version}");
 
