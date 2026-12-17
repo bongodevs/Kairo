@@ -52,23 +52,14 @@ impl SourceRegistry {
         enabled: &AudioSourcesConfig,
         cfg: &SourcesConfig,
     ) -> Result<(), SourceConfigError> {
-        self.try_mount("jiosaavn", enabled, |ctx| jiosaavn::build(cfg, ctx))?;
-        self.mount("spotify", enabled, |ctx| spotify::build(cfg, ctx));
-        self.mount("local", enabled, |_| Some(local::LocalSource));
-        self.mount("http", enabled, |_| Some(http::HttpSource));
+        self.mount("jiosaavn", enabled, |ctx| jiosaavn::build(cfg, ctx))?;
+        self.mount("spotify", enabled, |ctx| Ok(spotify::build(cfg, ctx)))?;
+        self.mount("local", enabled, |_| Ok(Some(local::LocalSource)))?;
+        self.mount("http", enabled, |_| Ok(Some(http::HttpSource)))?;
         Ok(())
     }
 
     fn mount<S: AudioSource + 'static>(
-        &mut self,
-        name: &'static str,
-        enabled: &AudioSourcesConfig,
-        build: impl FnOnce(&SourceContext) -> Option<S>,
-    ) {
-        let _ = self.try_mount(name, enabled, |ctx| Ok(build(ctx)));
-    }
-
-    fn try_mount<S: AudioSource + 'static>(
         &mut self,
         name: &'static str,
         enabled: &AudioSourcesConfig,
