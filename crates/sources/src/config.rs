@@ -5,13 +5,29 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct SourcesConfig {
     pub jiosaavn: JioSaavnConfig,
+    /// Default ordered mirror query templates (`%ISRC%`, `%QUERY%`) for metadata-only sources.
+    pub mirrors: Vec<String>,
     /// Additional provider config tables (`[sources.<name>]`), parsed lazily per source.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for SourcesConfig {
+    fn default() -> Self {
+        Self {
+            jiosaavn: JioSaavnConfig::default(),
+            mirrors: vec![
+                String::from("ytsearch:\"%ISRC%\""),
+                String::from("ytsearch:%QUERY%"),
+                String::from("jssearch:%QUERY%"),
+            ],
+            extra: BTreeMap::new(),
+        }
+    }
 }
 
 impl SourcesConfig {
@@ -33,6 +49,22 @@ impl SourcesConfig {
     /// Parses an arbitrary `[sources.<name>]` subsection into a provider-specific config struct.
     pub fn section<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, serde_json::Error> {
         self.extra.get(name).cloned().map(serde_json::from_value).transpose()
+    }
+
+    /// Returns mirror templates configured under `[sources.<name>].mirrors`, or global defaults.
+    #[must_use]
+    pub fn mirrors_for(&self, name: &str) -> Vec<String> {
+        #[derive(Deserialize)]
+        struct Override {
+            #[serde(default)]
+            mirrors: Vec<String>,
+        }
+        if let Ok(Some(cfg)) = self.section::<Override>(name)
+            && !cfg.mirrors.is_empty()
+        {
+            return cfg.mirrors;
+        }
+        self.mirrors.clone()
     }
 }
 

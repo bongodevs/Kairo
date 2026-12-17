@@ -95,8 +95,8 @@ impl JioSaavnSource {
 
     async fn open_url(&self, track: &Track) -> Result<String, String> {
         let info = track.info().ok_or_else(|| String::from("unresolved JioSaavn track"))?;
-        if is_preview(track)? {
-            return preview_url(track);
+        if let Some(url) = crate::mirror::preview_url(track)? {
+            return Ok(url);
         }
         self.resolve_direct_url(&info.identifier).await
     }
@@ -267,22 +267,4 @@ impl AudioSource for JioSaavnSource {
         let url = self.open_url(track).await?;
         Ok(ctx.http_input(&url))
     }
-}
-
-fn is_preview(track: &Track) -> Result<bool, String> {
-    match track.plugin_info().get("isPreview") {
-        None | Some(Value::Null) => Ok(false),
-        Some(Value::Bool(value)) => Ok(*value),
-        Some(_) => Err(String::from("JioSaavn track has a non-boolean isPreview field")),
-    }
-}
-
-fn preview_url(track: &Track) -> Result<String, String> {
-    track
-        .plugin_info()
-        .get("previewUrl")
-        .and_then(Value::as_str)
-        .filter(|url| !url.is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| model::missing("preview URL"))
 }
