@@ -88,26 +88,41 @@ pub(crate) fn encode_query(value: &str) -> String {
     encoded
 }
 
-pub(crate) fn parse_track(raw: &Value) -> Option<Track> {
-    let id = string_or_int(raw, &["track_id", "entity_id"])?;
+pub(crate) fn parse_track(raw: &Value, preferred_quality: &str) -> Option<Track> {
+    let id = string_or_int(raw, &["track_id", "entity_id", "id"])?;
     let title = raw
         .get("track_title")
         .or_else(|| raw.get("name"))
+        .or_else(|| raw.get("ti"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())?
         .to_owned();
 
-    let seokey = raw.get("seokey").and_then(Value::as_str).filter(|s| !s.is_empty());
+    let seokey = raw
+        .get("seokey")
+        .or_else(|| raw.get("seo"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
     let uri = Some(format!("https://gaana.com/song/{}", seokey.unwrap_or(&id)));
     let length_ms = duration_seconds(raw).saturating_mul(1_000);
     let artwork_url = artwork(raw);
-    let isrc = raw
-        .get("isrc")
+    let isrc = field(raw, "isrc")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+
+    let mut plugin_info = Map::new();
+    if let Some(key) = seokey {
+        plugin_info.insert(String::from("seokey"), Value::String(key.to_owned()));
+    }
+    if let Some((enc_url, exp)) = extract_encrypted_url(raw, preferred_quality) {
+        plugin_info.insert(String::from("encryptedUrl"), Value::String(enc_url));
+        if exp > 0 {
+            plugin_info.insert(String::from("encryptedUrlExp"), Value::from(exp));
+        }
+    }
 
     let info = TrackInfo {
         identifier: id.clone(),
@@ -121,13 +136,53 @@ pub(crate) fn parse_track(raw: &Value) -> Option<Track> {
         artwork_url,
         isrc,
     };
-    Some(TrackBuilder::new(SourceReference::with_title(id, title), info).build())
+    Some(
+        TrackBuilder::new(SourceReference::with_title(id, title), info)
+            .plugin_info(plugin_info)
+            .build(),
+    )
+}
+
+pub(crate) fn extract_encrypted_url(raw: &Value, preferred: &str) -> Option<(String, u64)> {
+    let urls = raw.get("urls").or_else(|| entity_info(raw, "stream_url"))?;
+    for quality in [preferred, "high", "auto", "medium"] {
+        let Some(entry) = urls.get(quality) else {
+            continue;
+        };
+        if let Some(msg) = entry.get("message").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            let exp = entry.get("expiryTime").and_then(Value::as_u64).unwrap_or(0);
+            return Some((msg.to_owned(), exp));
+        }
+    }
+    None
+}
+
+pub(crate) fn parse_ssr_song_track(html: &str) -> Option<Value> {
+    let mut rest = html;
+    while let Some(open) = rest.find("<script") {
+        let after_tag = rest[open..].find('>')?;
+        let body_start = open + after_tag + 1;
+        let close = rest[body_start..].find("</script>")?;
+        let body = rest[body_start..body_start + close].trim();
+        rest = &rest[body_start + close + 9..];
+
+        if !body.starts_with('{') || !body.contains("\"songDetail\"") {
+            continue;
+        }
+        let Ok(root) = serde_json::from_str::<Value>(body) else {
+            continue;
+        };
+        if let Some(track) = root.pointer("/song/songDetail/tracks/0") {
+            return Some(track.clone());
+        }
+    }
+    None
 }
 
 pub(crate) fn artwork(raw: &Value) -> Option<String> {
-    ["artwork_large", "atw"]
+    ["artwork_large", "atw", "artwork", "aw"]
         .into_iter()
-        .find_map(|key| raw.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()))
+        .find_map(|key| field(raw, key).and_then(Value::as_str).filter(|s| !s.is_empty()))
         .map(str::to_owned)
 }
 
@@ -171,23 +226,45 @@ pub(crate) fn playlist_with_meta(
     Playlist::new(name, tracks).with_plugin_info(plugin_info)
 }
 
+fn field<'a>(raw: &'a Value, key: &str) -> Option<&'a Value> {
+    raw.get(key).or_else(|| entity_info(raw, key))
+}
+
+fn entity_info<'a>(raw: &'a Value, key: &str) -> Option<&'a Value> {
+    raw.get("entity_info")?
+        .as_array()?
+        .iter()
+        .find(|item| item.get("key").and_then(Value::as_str) == Some(key))
+        .and_then(|item| item.get("value"))
+}
+
 fn artists(raw: &Value) -> String {
-    let names: Vec<&str> = raw
-        .get("artist")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter_map(|entry| entry.get("name").and_then(Value::as_str))
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-    if names.is_empty() { String::from(UNKNOWN_AUTHOR) } else { names.join(", ") }
+    if let Some(list) = field(raw, "artist").and_then(Value::as_array) {
+        let names: Vec<&str> = list
+            .iter()
+            .filter_map(|entry| entry.get("name").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .collect();
+        if !names.is_empty() {
+            return names.join(", ");
+        }
+    }
+    if let Some(sti) =
+        raw.get("sti").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+    {
+        return sti
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
+    }
+    String::from(UNKNOWN_AUTHOR)
 }
 
 fn duration_seconds(raw: &Value) -> u64 {
-    let Some(val) = raw.get("duration") else {
+    let Some(val) = field(raw, "duration") else {
         return 0;
     };
     val.as_u64()

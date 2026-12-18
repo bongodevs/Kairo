@@ -1,30 +1,34 @@
 use std::collections::HashMap;
-use std::io::{self, Cursor};
+use std::future::Future;
+use std::io::{self, SeekFrom};
 use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, ready};
 
 use async_trait::async_trait;
+use futures_util::future::join_all;
 use reqwest::Url;
 use songbird::input::core::io::MediaSource;
 use songbird::input::{
-    AsyncAdapterStream, AsyncReadOnlySource, AudioStream, AudioStreamError, Compose, Input,
+    AsyncAdapterStream, AsyncMediaSource, AudioStream, AudioStreamError, Compose, Input,
 };
-use tokio::io::{AsyncRead, ReadBuf};
-use tokio::sync::mpsc;
+use tokio::io::{AsyncRead, AsyncSeek, ReadBuf};
+use tokio::sync::{Notify, watch};
 
 use super::model::{ORIGIN, ORIGIN_HOST, USER_AGENT, aes128_cbc_decrypt_in_place};
 
-const SEGMENT_QUEUE_CAP: usize = 2;
-const STREAM_BUFFER_BYTES: usize = 64 * 1024;
+const PREFETCH_BATCH: usize = 6;
+const STREAM_BUFFER_BYTES: usize = 256 * 1024;
 
 pub(crate) struct GaanaHlsInput {
     client: reqwest::Client,
     url: String,
+    segments: Option<Vec<Segment>>,
 }
 
 impl GaanaHlsInput {
     pub(crate) fn new(client: reqwest::Client, url: String) -> Self {
-        Self { client, url }
+        Self { client, url, segments: None }
     }
 }
 
@@ -43,22 +47,35 @@ impl Compose for GaanaHlsInput {
     async fn create_async(
         &mut self,
     ) -> Result<AudioStream<Box<dyn MediaSource>>, AudioStreamError> {
-        let segments = resolve_media_segments(&self.client, &self.url)
-            .await
-            .map_err(|err| AudioStreamError::Fail(err.into()))?;
-        if segments.is_empty() {
-            return Err(AudioStreamError::Fail("Gaana HLS playlist contained no segments".into()));
-        }
+        let segments = match &self.segments {
+            Some(cached) => cached.clone(),
+            None => {
+                let resolved = resolve_media_segments(&self.client, &self.url)
+                    .await
+                    .map_err(|err| AudioStreamError::Fail(err.into()))?;
+                if resolved.is_empty() {
+                    return Err(AudioStreamError::Fail(
+                        "Gaana HLS playlist contained no segments".into(),
+                    ));
+                }
+                self.segments = Some(resolved.clone());
+                resolved
+            }
+        };
 
-        let (tx, rx) = mpsc::channel::<io::Result<Vec<u8>>>(SEGMENT_QUEUE_CAP);
+        let store = Arc::new(Mutex::new(SegmentStore::default()));
+        let notify = Arc::new(Notify::new());
+        let (stop_tx, stop_rx) = watch::channel(());
+
         let client = self.client.clone();
+        let worker_store = Arc::clone(&store);
+        let worker_notify = Arc::clone(&notify);
         tokio::spawn(async move {
-            stream_segments(client, segments, tx).await;
+            prefetch_segments(client, segments, worker_store, worker_notify, stop_rx).await;
         });
 
-        let reader = ChannelReader { rx, current: Cursor::new(Vec::new()) };
-        let source = AsyncReadOnlySource::new(reader);
-        let stream = AsyncAdapterStream::new(Box::new(source), STREAM_BUFFER_BYTES);
+        let media = GaanaHlsStream { store, notify, _stop_tx: stop_tx, pos: 0, waiter: None };
+        let stream = AsyncAdapterStream::new(Box::new(media), STREAM_BUFFER_BYTES);
         Ok(AudioStream { input: Box::new(stream) as Box<dyn MediaSource> })
     }
 
@@ -67,6 +84,122 @@ impl Compose for GaanaHlsInput {
     }
 }
 
+#[derive(Default)]
+struct SegmentStore {
+    chunks: Vec<Vec<u8>>,
+    cum_len: Vec<u64>,
+    total_len: u64,
+    finished: bool,
+    error: Option<String>,
+}
+
+struct GaanaHlsStream {
+    store: Arc<Mutex<SegmentStore>>,
+    notify: Arc<Notify>,
+    _stop_tx: watch::Sender<()>,
+    pos: u64,
+    waiter: Option<Pin<Box<dyn Future<Output = ()> + Send + Sync>>>,
+}
+
+impl AsyncRead for GaanaHlsStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+
+        loop {
+            if let Some(waiter) = &mut self.waiter {
+                ready!(waiter.as_mut().poll(cx));
+                self.waiter = None;
+            }
+
+            let (copied, error, finished, pending_fut) = {
+                let Ok(guard) = self.store.lock() else {
+                    return Poll::Ready(Err(io::Error::other("Gaana HLS store poisoned")));
+                };
+
+                if self.pos < guard.total_len {
+                    let idx = guard.cum_len.partition_point(|&end| end <= self.pos);
+                    let chunk_start = if idx == 0 { 0 } else { guard.cum_len[idx - 1] };
+                    let offset = usize::try_from(self.pos - chunk_start).unwrap_or(0);
+                    let chunk = &guard.chunks[idx];
+                    let avail = chunk.len().saturating_sub(offset);
+                    let copy_len = avail.min(buf.remaining());
+                    buf.put_slice(&chunk[offset..offset + copy_len]);
+                    (Some(copy_len), None, false, None)
+                } else if let Some(err) = &guard.error {
+                    (None, Some(err.clone()), false, None)
+                } else if guard.finished {
+                    (None, None, true, None)
+                } else {
+                    let mut fut = Box::pin(Arc::clone(&self.notify).notified_owned());
+                    let pending = fut.as_mut().poll(cx).is_pending();
+                    (None, None, false, pending.then_some(fut))
+                }
+            };
+
+            if let Some(copy_len) = copied {
+                self.pos += u64::try_from(copy_len).unwrap_or(0);
+                return Poll::Ready(Ok(()));
+            }
+            if let Some(err) = error {
+                return Poll::Ready(Err(io::Error::other(err)));
+            }
+            if finished {
+                return Poll::Ready(Ok(()));
+            }
+            if let Some(fut) = pending_fut {
+                self.waiter = Some(fut);
+                return Poll::Pending;
+            }
+        }
+    }
+}
+
+impl AsyncSeek for GaanaHlsStream {
+    fn start_seek(mut self: Pin<&mut Self>, position: SeekFrom) -> io::Result<()> {
+        let target: i128 = match position {
+            SeekFrom::Start(n) => i128::from(n),
+            SeekFrom::Current(d) => i128::from(self.pos) + i128::from(d),
+            SeekFrom::End(d) => {
+                let guard =
+                    self.store.lock().map_err(|_| io::Error::other("Gaana HLS store poisoned"))?;
+                if !guard.finished {
+                    return Err(io::ErrorKind::Unsupported.into());
+                }
+                i128::from(guard.total_len) + i128::from(d)
+            }
+        };
+        if target < 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "seek before start"));
+        }
+        self.pos = u64::try_from(target)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "seek offset overflow"))?;
+        self.waiter = None;
+        Ok(())
+    }
+
+    fn poll_complete(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
+        Poll::Ready(Ok(self.pos))
+    }
+}
+
+#[async_trait]
+impl AsyncMediaSource for GaanaHlsStream {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    async fn byte_len(&self) -> Option<u64> {
+        self.store.lock().ok().filter(|s| s.finished).map(|s| s.total_len)
+    }
+}
+
+#[derive(Clone)]
 struct Segment {
     url: String,
     is_init: bool,
@@ -77,6 +210,121 @@ struct Segment {
 struct SegmentKey {
     uri: String,
     iv: [u8; 16],
+}
+
+async fn prefetch_segments(
+    client: reqwest::Client,
+    segments: Vec<Segment>,
+    store: Arc<Mutex<SegmentStore>>,
+    notify: Arc<Notify>,
+    mut stop_rx: watch::Receiver<()>,
+) {
+    let mut keys: HashMap<String, [u8; 16]> = HashMap::new();
+    let mut audio_pid: Option<u16> = None;
+
+    for batch in segments.chunks(PREFETCH_BATCH) {
+        if stop_rx.has_changed().is_err() {
+            return;
+        }
+        for seg in batch {
+            if let Some(seg_key) = &seg.key
+                && !keys.contains_key(&seg_key.uri)
+            {
+                let key_res = tokio::select! {
+                    _ = stop_rx.changed() => return,
+                    res = fetch_bytes(&client, &seg_key.uri) => res,
+                };
+                match key_res {
+                    Ok(raw) => {
+                        let Ok(key) = <[u8; 16]>::try_from(raw.as_slice()) else {
+                            finish_with_error(&store, &notify, "HLS key is not 16 bytes");
+                            return;
+                        };
+                        keys.insert(seg_key.uri.clone(), key);
+                    }
+                    Err(err) => {
+                        finish_with_error(&store, &notify, err);
+                        return;
+                    }
+                }
+            }
+        }
+
+        let fetches = batch.iter().map(|seg| fetch_bytes(&client, &seg.url));
+        let downloaded = tokio::select! {
+            _ = stop_rx.changed() => return,
+            results = join_all(fetches) => results,
+        };
+
+        let mut appended = Vec::with_capacity(batch.len());
+        for (seg, raw_res) in batch.iter().zip(downloaded) {
+            let mut bytes = match raw_res {
+                Ok(b) => b,
+                Err(err) => {
+                    finish_with_error(&store, &notify, err);
+                    return;
+                }
+            };
+            if let Some(seg_key) = &seg.key
+                && let Err(err) = decrypt_segment(&keys, seg_key, &mut bytes)
+            {
+                finish_with_error(&store, &notify, err);
+                return;
+            }
+            if !seg.is_init && is_mpeg_ts(&bytes) {
+                bytes = extract_ts_audio(&bytes, &mut audio_pid);
+            }
+            if !bytes.is_empty() {
+                appended.push(bytes);
+            }
+        }
+
+        if !appended.is_empty()
+            && let Ok(mut guard) = store.lock()
+        {
+            for chunk in appended {
+                let next_total = guard.total_len + u64::try_from(chunk.len()).unwrap_or(0);
+                guard.total_len = next_total;
+                guard.cum_len.push(next_total);
+                guard.chunks.push(chunk);
+            }
+            notify.notify_waiters();
+        }
+    }
+
+    if let Ok(mut guard) = store.lock() {
+        guard.finished = true;
+        notify.notify_waiters();
+    }
+}
+
+fn finish_with_error(
+    store: &Arc<Mutex<SegmentStore>>,
+    notify: &Arc<Notify>,
+    err: impl Into<String>,
+) {
+    if let Ok(mut guard) = store.lock() {
+        guard.error = Some(err.into());
+        notify.notify_waiters();
+    }
+}
+
+fn decrypt_segment(
+    keys: &HashMap<String, [u8; 16]>,
+    seg_key: &SegmentKey,
+    bytes: &mut Vec<u8>,
+) -> Result<(), String> {
+    let key = keys.get(&seg_key.uri).ok_or_else(|| String::from("missing HLS segment key"))?;
+    if bytes.is_empty() || !bytes.len().is_multiple_of(16) {
+        return Err(String::from("AES-128 HLS segment is not block-aligned"));
+    }
+    aes128_cbc_decrypt_in_place(key, &seg_key.iv, bytes);
+    let pad = usize::from(*bytes.last().ok_or("empty decrypted HLS segment")?);
+    if (1..=16).contains(&pad) && bytes[bytes.len() - pad..].iter().all(|&b| usize::from(b) == pad)
+    {
+        bytes.truncate(bytes.len() - pad);
+    }
+    Ok(())
 }
 
 async fn resolve_media_segments(
@@ -206,72 +454,6 @@ fn extract_hex_iv(attrs: &str) -> Option<[u8; 16]> {
     Some(out)
 }
 
-async fn stream_segments(
-    client: reqwest::Client,
-    segments: Vec<Segment>,
-    tx: mpsc::Sender<io::Result<Vec<u8>>>,
-) {
-    let mut keys: HashMap<String, [u8; 16]> = HashMap::new();
-    let mut audio_pid: Option<u16> = None;
-
-    for seg in segments {
-        if tx.is_closed() {
-            return;
-        }
-        let payload = tokio::select! {
-            () = tx.closed() => return,
-            res = download_segment(&client, &seg, &mut keys, &mut audio_pid) => res,
-        };
-        match payload {
-            Ok(bytes) if !bytes.is_empty() => {
-                if tx.send(Ok(bytes)).await.is_err() {
-                    return;
-                }
-            }
-            Ok(_) => {}
-            Err(err) => {
-                let _ = tx.send(Err(io::Error::other(err))).await;
-                return;
-            }
-        }
-    }
-}
-
-async fn download_segment(
-    client: &reqwest::Client,
-    seg: &Segment,
-    keys: &mut HashMap<String, [u8; 16]>,
-    audio_pid: &mut Option<u16>,
-) -> Result<Vec<u8>, String> {
-    let mut bytes = fetch_bytes(client, &seg.url).await?;
-    if let Some(seg_key) = &seg.key {
-        let key = if let Some(&cached) = keys.get(&seg_key.uri) {
-            cached
-        } else {
-            let raw = fetch_bytes(client, &seg_key.uri).await?;
-            let key: [u8; 16] =
-                raw.as_slice().try_into().map_err(|_| String::from("HLS key is not 16 bytes"))?;
-            keys.insert(seg_key.uri.clone(), key);
-            key
-        };
-        if bytes.is_empty() || !bytes.len().is_multiple_of(16) {
-            return Err(String::from("AES-128 HLS segment is not block-aligned"));
-        }
-        aes128_cbc_decrypt_in_place(&key, &seg_key.iv, &mut bytes);
-        let pad = usize::from(*bytes.last().ok_or("empty decrypted HLS segment")?);
-        if (1..=16).contains(&pad)
-            && bytes[bytes.len() - pad..].iter().all(|&b| usize::from(b) == pad)
-        {
-            bytes.truncate(bytes.len() - pad);
-        }
-    }
-
-    if !seg.is_init && is_mpeg_ts(&bytes) {
-        return Ok(extract_ts_audio(&bytes, audio_pid));
-    }
-    Ok(bytes)
-}
-
 fn is_mpeg_ts(bytes: &[u8]) -> bool {
     bytes.len() >= 188 && bytes[0] == 0x47 && (bytes.len() == 188 || bytes[188] == 0x47)
 }
@@ -336,37 +518,4 @@ async fn gaana_get(client: &reqwest::Client, url: &str) -> Result<reqwest::Respo
         return Err(format!("Gaana HLS returned HTTP {}", res.status()));
     }
     Ok(res)
-}
-
-struct ChannelReader {
-    rx: mpsc::Receiver<io::Result<Vec<u8>>>,
-    current: Cursor<Vec<u8>>,
-}
-
-impl AsyncRead for ChannelReader {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        loop {
-            let pos = usize::try_from(self.current.position()).unwrap_or(usize::MAX);
-            let slice = self.current.get_ref();
-            if pos < slice.len() {
-                let n = (slice.len() - pos).min(buf.remaining());
-                buf.put_slice(&slice[pos..pos + n]);
-                self.current.set_position(u64::try_from(pos + n).unwrap_or(u64::MAX));
-                return Poll::Ready(Ok(()));
-            }
-            match ready!(self.rx.poll_recv(cx)) {
-                Some(Ok(next)) => {
-                    if !next.is_empty() {
-                        self.current = Cursor::new(next);
-                    }
-                }
-                Some(Err(err)) => return Poll::Ready(Err(err)),
-                None => return Poll::Ready(Ok(())),
-            }
-        }
-    }
 }

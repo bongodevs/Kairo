@@ -1,3 +1,5 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use async_trait::async_trait;
 use futures_util::future::join_all;
 use kairo_core::ExceptionSeverity;
@@ -136,6 +138,8 @@ impl GaanaSource {
             .header("Accept", "application/json, text/plain, */*")
             .header("Origin", ORIGIN_HOST)
             .header("Referer", ORIGIN)
+            .header("Content-Length", "0")
+            .body(Vec::new())
             .send()
             .await
             .map_err(|e| format!("Gaana request failed: {e}"))?;
@@ -143,6 +147,23 @@ impl GaanaSource {
             return Err(format!("Gaana API returned HTTP {}", res.status()));
         }
         res.json::<Value>().await.map_err(|e| format!("invalid Gaana JSON: {e}"))
+    }
+
+    async fn song_page_track(&self, seokey: &str) -> Result<Option<Track>, String> {
+        let res = self
+            .client
+            .get(format!("https://gaana.com/song/{}", model::encode_query(seokey)))
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "text/html,application/xhtml+xml")
+            .send()
+            .await
+            .map_err(|e| format!("Gaana page request failed: {e}"))?;
+        if !res.status().is_success() {
+            return Ok(None);
+        }
+        let html = res.text().await.map_err(|e| format!("Gaana page body error: {e}"))?;
+        Ok(model::parse_ssr_song_track(&html)
+            .and_then(|v| model::parse_track(&v, &self.stream_quality)))
     }
 
     async fn detail(&self, kind: &str, value: &str) -> Result<Value, String> {
@@ -160,16 +181,20 @@ impl GaanaSource {
     }
 
     async fn song(&self, seokey: &str) -> Result<LoadOutcome, String> {
+        if let Some(track) = self.song_page_track(seokey).await? {
+            return Ok(LoadOutcome::Track(track));
+        }
         let json = self.detail("songDetail", seokey).await?;
         let Some(first) = json.pointer("/tracks/0") else {
             return Ok(LoadOutcome::Empty);
         };
-        Ok(model::parse_track(first).map_or(LoadOutcome::Empty, LoadOutcome::Track))
+        Ok(model::parse_track(first, &self.stream_quality)
+            .map_or(LoadOutcome::Empty, LoadOutcome::Track))
     }
 
     async fn album(&self, seokey: &str) -> Result<LoadOutcome, String> {
         let json = self.detail("albumDetail", seokey).await?;
-        let tracks = parse_tracks(json.get("tracks"), self.album_load_limit);
+        let tracks = parse_tracks(json.get("tracks"), self.album_load_limit, &self.stream_quality);
         if tracks.is_empty() {
             return Ok(LoadOutcome::Empty);
         }
@@ -203,7 +228,8 @@ impl GaanaSource {
 
     async fn playlist(&self, seokey: &str) -> Result<LoadOutcome, String> {
         let json = self.detail("playlistDetail", seokey).await?;
-        let tracks = parse_tracks(json.get("tracks"), self.playlist_load_limit);
+        let tracks =
+            parse_tracks(json.get("tracks"), self.playlist_load_limit, &self.stream_quality);
         if tracks.is_empty() {
             return Ok(LoadOutcome::Empty);
         }
@@ -216,7 +242,7 @@ impl GaanaSource {
             .to_owned();
         let art = pl.and_then(model::artwork);
         let author = pl
-            .and_then(|p| p.get("created_by"))
+            .and_then(|p| p.get("created_by").or_else(|| p.get("createdby")))
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
@@ -253,7 +279,7 @@ impl GaanaSource {
             .get("tracks")
             .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
             .or_else(|| json.get("entities"));
-        let tracks = parse_tracks(list, self.artist_load_limit);
+        let tracks = parse_tracks(list, self.artist_load_limit, &self.stream_quality);
         if tracks.is_empty() {
             return Ok(LoadOutcome::Empty);
         }
@@ -291,23 +317,56 @@ impl GaanaSource {
         };
 
         let futures = items.iter().take(self.search_limit).map(|hit| async move {
-            if let Some(seokey) = model::string_or_int(hit, &["seokey", "id"])
-                && let Ok(detail) = self.detail("songDetail", &seokey).await
-                && let Some(first) = detail.pointer("/tracks/0")
-                && let Some(track) = model::parse_track(first)
+            if let Some(seokey) = model::string_or_int(hit, &["seokey", "seo"])
+                && let Ok(Some(track)) = self.song_page_track(&seokey).await
             {
                 return Some(track);
             }
-            model::parse_track(hit)
+            if let Some(id) = model::string_or_int(hit, &["seokey", "seo", "id"])
+                && let Ok(detail) = self.detail("songDetail", &id).await
+                && let Some(first) = detail.pointer("/tracks/0")
+                && let Some(track) = model::parse_track(first, &self.stream_quality)
+            {
+                return Some(track);
+            }
+            model::parse_track(hit, &self.stream_quality)
         });
         let tracks: Vec<Track> = join_all(futures).await.into_iter().flatten().collect();
         Ok(if tracks.is_empty() { LoadOutcome::Empty } else { LoadOutcome::Search(tracks) })
     }
 
-    async fn fetch_stream_url(&self, track_id: &str) -> Result<String, String> {
+    async fn fetch_stream_url(&self, track: &Track, track_id: &str) -> Result<String, String> {
         let crypto = self.stream_crypto.as_ref().ok_or_else(|| {
             String::from("Gaana streamKey/streamIv are not configured for stream decryption")
         })?;
+
+        let info_map = track.plugin_info();
+        let now_secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let exp = info_map.get("encryptedUrlExp").and_then(Value::as_u64).unwrap_or(0);
+        let fresh = exp == 0 || now_secs.saturating_add(60) < exp;
+        if fresh
+            && let Some(encrypted) = info_map.get("encryptedUrl").and_then(Value::as_str)
+            && let Ok(url) = model::decrypt_stream_path(encrypted, &crypto.key, &crypto.iv)
+        {
+            return Ok(url);
+        }
+
+        let seokey =
+            info_map.get("seokey").and_then(Value::as_str).map(str::to_owned).or_else(|| {
+                track.info().and_then(|i| i.uri.as_deref()).and_then(|u| match router::route(u) {
+                    Some(RouteKind::Song(key)) => Some(key),
+                    _ => None,
+                })
+            });
+        if let Some(seokey) = seokey
+            && let Ok(Some(refreshed)) = self.song_page_track(&seokey).await
+            && let Some(encrypted) =
+                refreshed.plugin_info().get("encryptedUrl").and_then(Value::as_str)
+            && let Ok(url) = model::decrypt_stream_path(encrypted, &crypto.key, &crypto.iv)
+        {
+            return Ok(url);
+        }
+
         let body = format!(
             "quality={}&track_id={}&stream_format=mp4",
             model::encode_query(&self.stream_quality),
@@ -341,10 +400,12 @@ impl GaanaSource {
     }
 }
 
-fn parse_tracks(array: Option<&Value>, limit: usize) -> Vec<Track> {
+fn parse_tracks(array: Option<&Value>, limit: usize, quality: &str) -> Vec<Track> {
     array
         .and_then(Value::as_array)
-        .map(|items| items.iter().take(limit).filter_map(model::parse_track).collect())
+        .map(|items| {
+            items.iter().take(limit).filter_map(|v| model::parse_track(v, quality)).collect()
+        })
         .unwrap_or_default()
 }
 
@@ -364,7 +425,7 @@ impl AudioSource for GaanaSource {
 
     async fn open(&self, track: &Track, ctx: &SourceContext) -> Result<Input, String> {
         let info = track.info().ok_or_else(|| String::from("unresolved Gaana track"))?;
-        let url = self.fetch_stream_url(&info.identifier).await?;
+        let url = self.fetch_stream_url(track, &info.identifier).await?;
         if url.contains(".m3u8") || url.contains("/hls/") {
             Ok(GaanaHlsInput::new(ctx.http().clone(), url).into())
         } else {

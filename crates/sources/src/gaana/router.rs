@@ -5,8 +5,10 @@ use regex::Regex;
 const SEARCH_PREFIX: &str = "gnsearch:";
 
 static GAANA_URL_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r"^https?://(?:www\.)?gaana\.com/(song|album|playlist|artist)/([\w-]+)(?:[/?#].*)?$")
-        .ok()
+    Regex::new(
+        r"^https?://(?:www\.)?gaana\.com/(song|album|playlist|artist)/([A-Za-z0-9_-]+)(?:[/?#].*)?$",
+    )
+    .ok()
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
