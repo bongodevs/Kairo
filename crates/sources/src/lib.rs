@@ -4,6 +4,7 @@ pub mod config;
 pub mod gaana;
 pub mod jiosaavn;
 pub mod spotify;
+pub mod youtube;
 
 mod http;
 mod local;
@@ -53,6 +54,7 @@ impl SourceRegistry {
         enabled: &AudioSourcesConfig,
         cfg: &SourcesConfig,
     ) -> Result<(), SourceConfigError> {
+        self.mount("youtube", enabled, |ctx| youtube::build(cfg, ctx))?;
         self.mount("jiosaavn", enabled, |ctx| jiosaavn::build(cfg, ctx))?;
         self.mount("spotify", enabled, |ctx| Ok(spotify::build(cfg, ctx)))?;
         self.mount("gaana", enabled, |ctx| gaana::build(cfg, ctx))?;

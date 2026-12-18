@@ -4,7 +4,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use kairo_core::ExceptionSeverity;
 use kairo_core::track::{Playlist, Track};
-use songbird::input::{File as SongbirdFile, HttpClient, HttpRequest, Input};
+use songbird::input::{File as SongbirdFile, HlsRequest, HttpClient, HttpRequest, Input};
 
 use crate::probe::probe_input;
 
@@ -46,12 +46,28 @@ impl SourceContext {
 
     #[must_use]
     pub fn http_input(&self, url: &str) -> Input {
-        HttpRequest::with_client_headers(
-            &self.sb_http,
-            url.to_owned(),
-            std::iter::empty::<(&str, &str)>(),
-        )
-        .into()
+        self.http_input_with_headers(url, std::iter::empty::<(&str, &str)>())
+    }
+
+    #[must_use]
+    pub fn http_input_with_headers<I, K, V>(&self, url: &str, headers: I) -> Input
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: AsRef<str>,
+        V: AsRef<str>,
+    {
+        HttpRequest::with_client_headers(&self.sb_http, url.to_owned(), headers).into()
+    }
+
+    #[must_use]
+    pub fn hls_input_with_headers<I, K, V>(&self, url: &str, headers: I) -> Input
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: AsRef<str>,
+        V: AsRef<str>,
+    {
+        let req = HttpRequest::with_client_headers(&self.sb_http, url.to_owned(), headers);
+        HlsRequest::new_with_headers(req.client, req.request, req.headers).into()
     }
 
     pub async fn probe_http(&self, url: &str, source_name: &str) -> LoadOutcome {

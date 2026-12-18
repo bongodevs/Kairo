@@ -33,6 +33,7 @@ sessionTimeout = 60
 [kairo.sources]
 http = true
 local = false
+youtube = true
 jiosaavn = true
 spotify = true
 gaana = true
@@ -55,6 +56,17 @@ enabled = true
 # spDc = ""
 playlistLoadLimit = 6
 albumLoadLimit = 6
+
+# YouTube source backed by external kairo-yt-resolver (direct CDN, HLS, and SABR playback).
+[sources.youtube]
+enabled = true
+resolverUrl = "http://127.0.0.1:8787"
+# apiToken = ""
+timeoutMs = 30000
+allowSearch = true
+allowDirectVideoIds = true
+allowDirectPlaylistIds = true
+playlistLoadLimit = 6
 
 # Direct JioSaavn source configuration (set `secretKey` for direct full-track DES decryption).
 [sources.jiosaavn]
