@@ -18,7 +18,7 @@ const TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 const APP_TARGETS: &[&str] = &["kairo", "kairo_core", "kairo_filter", "kairo_sources"];
 const DEFAULT_SUPPRESSIONS: &[(&str, &str)] = &[
     ("songbird", "warn"),
-    ("symphonia_format_isomp4::demuxer", "error"),
+    ("symphonia_format_isomp4", "error"),
     ("symphonia_core::formats::probe", "error"),
 ];
 
