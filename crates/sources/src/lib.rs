@@ -128,27 +128,46 @@ impl SourceRegistry {
         track: &Track,
         providers: &[String],
     ) -> Result<Track, String> {
-        let target = track.info().ok_or_else(|| String::from("track is unresolved"))?;
         let templates = if providers.is_empty() { &self.mirrors } else { providers };
-        for query in mirror::expand_queries(target, templates) {
+        let mut enriched = None;
+        let target = {
+            let raw = track.info().ok_or_else(|| String::from("track is unresolved"))?;
+            if raw.isrc.is_none()
+                && templates.iter().any(|t| t.contains("%ISRC%"))
+                && let Ok(owner) = self.source_by_name(&raw.source_name)
+            {
+                let mut cloned = track.make_clone();
+                owner.enrich_mirror_track(&mut cloned, &self.ctx).await;
+                if cloned.info().is_some_and(|i| i.isrc.is_some()) {
+                    enriched = Some(cloned);
+                }
+            }
+            enriched.as_ref().and_then(Track::info).unwrap_or(raw)
+        };
+        let mut failed_sources: Vec<&'static str> = Vec::new();
+        for mq in mirror::expand_mirror_queries(target, templates) {
             let Some(backend) = self.sources.iter().find(|s| {
                 s.name() != target.source_name
                     && s.mirror_providers().is_none()
-                    && s.can_handle(&query)
+                    && !failed_sources.contains(&s.name())
+                    && s.can_handle(&mq.query)
             }) else {
                 continue;
             };
-            let outcome = backend.load(&query, &self.ctx).await;
+            let outcome = backend.load(&mq.query, &self.ctx).await;
             if let LoadOutcome::Error { message, .. } = &outcome {
-                tracing::debug!(source = backend.name(), %query, err = %message, "mirror lookup failed");
+                tracing::debug!(source = backend.name(), query = %mq.query, err = %message, "mirror lookup failed");
+                failed_sources.push(backend.name());
                 continue;
             }
-            if let Some(resolved) = mirror::pick_candidate(target, outcome, &target.source_name) {
+            if let Some(resolved) =
+                mirror::pick_candidate(target, outcome, &target.source_name, mq.isrc)
+            {
                 return Ok(resolved);
             }
             tracing::debug!(
                 source = backend.name(),
-                %query,
+                query = %mq.query,
                 title = %target.title,
                 author = %target.author,
                 "mirror candidate validation found no matching track"

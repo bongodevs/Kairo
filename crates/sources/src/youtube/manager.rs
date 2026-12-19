@@ -5,7 +5,8 @@ use kairo_core::ExceptionSeverity;
 use kairo_core::track::{Playlist, Track};
 use reqwest::Url;
 use serde::Deserialize;
-use songbird::input::Input;
+use songbird::input::core::io::MediaSource;
+use songbird::input::{AudioStream, AudioStreamError, Compose, HttpClient, HttpRequest, Input};
 
 use super::model::{
     self, DEFAULT_RESOLVER_URL, ResolveResponse, StreamFormat, StreamResponse, parse_severity,
@@ -200,12 +201,68 @@ impl AudioSource for YoutubeSource {
         }
 
         let input = match stream.format {
-            StreamFormat::Direct | StreamFormat::Sabr => {
-                ctx.http_input_with_headers(playback_url.as_str(), headers)
-            }
+            StreamFormat::Direct => ctx.http_input_with_headers(playback_url.as_str(), headers),
+            StreamFormat::Sabr => Input::Lazy(Box::new(SabrInput {
+                base_url: playback_url,
+                headers,
+                sb_http: ctx.sb_http().clone(),
+            })),
             StreamFormat::Hls => ctx.hls_input_with_headers(playback_url.as_str(), headers),
         };
         Ok(input)
+    }
+}
+
+struct SabrInput {
+    base_url: Url,
+    headers: Vec<(String, String)>,
+    sb_http: HttpClient,
+}
+
+impl SabrInput {
+    async fn open_at(
+        &self,
+        start_ms: u64,
+    ) -> Result<AudioStream<Box<dyn MediaSource>>, AudioStreamError> {
+        let mut url = self.base_url.clone();
+        if start_ms > 0 {
+            url.query_pairs_mut().append_pair("startMs", &start_ms.to_string());
+        }
+        let mut req = HttpRequest::with_client_headers(
+            &self.sb_http,
+            url.to_string(),
+            self.headers.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+        );
+        req.create_async().await
+    }
+}
+
+#[async_trait]
+impl Compose for SabrInput {
+    fn create(&mut self) -> Result<AudioStream<Box<dyn MediaSource>>, AudioStreamError> {
+        Err(AudioStreamError::Unsupported)
+    }
+
+    async fn create_async(
+        &mut self,
+    ) -> Result<AudioStream<Box<dyn MediaSource>>, AudioStreamError> {
+        self.open_at(0).await
+    }
+
+    fn should_create_async(&self) -> bool {
+        true
+    }
+
+    fn supports_time_recreate(&self) -> bool {
+        true
+    }
+
+    async fn create_at_async(
+        &mut self,
+        seek_time: Duration,
+    ) -> Result<AudioStream<Box<dyn MediaSource>>, AudioStreamError> {
+        let ms = u64::try_from(seek_time.as_millis()).unwrap_or(u64::MAX);
+        self.open_at(ms).await
     }
 }
 
