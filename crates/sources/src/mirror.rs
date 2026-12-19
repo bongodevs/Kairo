@@ -56,9 +56,18 @@ const NOISE_PREFIXES: &[&str] = &[
     "visualizer",
 ];
 
+pub(crate) struct MirrorQuery {
+    pub(crate) query: String,
+    pub(crate) isrc: bool,
+}
+
 /// Expands configured mirror templates (`%ISRC%`, `%QUERY%`, `%TITLE%`, `%AUTHOR%`) into queries.
 #[must_use]
 pub fn expand_queries(info: &TrackInfo, templates: &[String]) -> Vec<String> {
+    expand_mirror_queries(info, templates).into_iter().map(|entry| entry.query).collect()
+}
+
+pub(crate) fn expand_mirror_queries(info: &TrackInfo, templates: &[String]) -> Vec<MirrorQuery> {
     let search_title = clean_search_title(info.title.trim());
     let primary_author = primary_author_name(&info.author);
     let isrc = normalize_isrc(info.isrc.as_deref());
@@ -84,6 +93,7 @@ pub fn expand_queries(info: &TrackInfo, templates: &[String]) -> Vec<String> {
                         &search_title,
                         primary_author,
                     ),
+                    true,
                 );
             }
             continue;
@@ -91,6 +101,7 @@ pub fn expand_queries(info: &TrackInfo, templates: &[String]) -> Vec<String> {
         push_unique(
             &mut out,
             apply_tokens(template, None, &primary_query, &search_title, primary_author),
+            false,
         );
         if template.contains(QUERY_TOKEN)
             && let Some(fallback) = fallback_query
@@ -98,6 +109,7 @@ pub fn expand_queries(info: &TrackInfo, templates: &[String]) -> Vec<String> {
             push_unique(
                 &mut out,
                 apply_tokens(template, None, fallback, &search_title, primary_author),
+                false,
             );
         }
     }
@@ -128,6 +140,7 @@ pub(crate) fn pick_candidate(
     target: &TrackInfo,
     outcome: LoadOutcome,
     target_source: &str,
+    isrc_lookup: bool,
 ) -> Option<Track> {
     let mut candidates = match outcome {
         LoadOutcome::Track(track) => vec![track],
@@ -155,6 +168,7 @@ pub(crate) fn pick_candidate(
                 target_isrc.as_deref(),
                 track.info()?,
                 idx,
+                isrc_lookup,
             )
             .map(|score| (score, idx))
         })
@@ -171,22 +185,30 @@ fn score_candidate(
     target_isrc: Option<&str>,
     cand: &TrackInfo,
     rank: usize,
+    isrc_lookup: bool,
 ) -> Option<i64> {
-    if cand.identifier.is_empty() || cand.title.trim().is_empty() {
+    if cand.identifier.is_empty()
+        || cand.title.trim().is_empty()
+        || (cand.is_stream && !target.is_stream)
+    {
         return None;
     }
 
     let cand_isrc = normalize_isrc(cand.isrc.as_deref());
+    if target_isrc.is_some() && cand_isrc.is_some() && target_isrc != cand_isrc.as_deref() {
+        return None;
+    }
     let exact_isrc = target_isrc.is_some() && target_isrc == cand_isrc.as_deref();
+    let isrc_match = exact_isrc || isrc_lookup;
     let cand_title = analyze_title(&cand.title);
 
     if !exact_isrc && target_title.variants != cand_title.variants {
         return None;
     }
-    let duration_score = duration_score(target, cand, exact_isrc)?;
+    let duration_score = duration_score(target, cand, isrc_match)?;
 
     let title_sim = title_similarity(&target_title.core_tokens, &cand_title.core_tokens);
-    if !exact_isrc
+    if !isrc_match
         && (title_sim < MIN_TITLE_DICE
             || number_tokens_conflict(&target_title.core_tokens, &cand_title.core_tokens))
     {
@@ -197,11 +219,17 @@ fn score_candidate(
     let artist_sim = match artist_similarity(target_artists, &cand_artists, &cand_title.raw_tokens)
     {
         Some(sim) => sim,
-        None if exact_isrc => 0.25,
+        None if isrc_match => 0.25,
         None => return None,
     };
 
-    let isrc_bonus = if exact_isrc { 10_000 } else { 0 };
+    let isrc_bonus = if exact_isrc {
+        10_000
+    } else if isrc_lookup {
+        5_000
+    } else {
+        0
+    };
     let rank_bonus = i64::try_from(20_usize.saturating_sub(rank)).unwrap_or(0);
     #[allow(clippy::cast_possible_truncation)]
     let title_points = (title_sim * 1_000.0) as i64;
@@ -667,9 +695,91 @@ fn apply_tokens(
     out.replace(TITLE_TOKEN, title).replace(AUTHOR_TOKEN, author)
 }
 
-fn push_unique(out: &mut Vec<String>, candidate: String) {
+fn push_unique(out: &mut Vec<MirrorQuery>, candidate: String, isrc: bool) {
     let trimmed = candidate.trim();
-    if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
-        out.push(trimmed.to_owned());
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Some(existing) = out.iter_mut().find(|existing| existing.query == trimmed) {
+        existing.isrc |= isrc;
+    } else {
+        out.push(MirrorQuery { query: trimmed.to_owned(), isrc });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kairo_core::{Millis, SourceReference, track::TrackBuilder};
+
+    use super::*;
+
+    fn track(
+        source: &str,
+        id: &str,
+        title: &str,
+        author: &str,
+        len_ms: u64,
+        isrc: Option<&str>,
+    ) -> Track {
+        TrackBuilder::new(
+            SourceReference::with_title(id, title),
+            TrackInfo {
+                identifier: id.to_owned(),
+                is_seekable: true,
+                author: author.to_owned(),
+                length: Some(Millis::new(len_ms)),
+                is_stream: false,
+                title: title.to_owned(),
+                uri: None,
+                source_name: source.to_owned(),
+                artwork_url: None,
+                isrc: isrc.map(str::to_owned),
+            },
+        )
+        .build()
+    }
+
+    #[test]
+    fn isrc_lookup_accepts_youtube_label_channel_and_rejects_bad_variants() {
+        let target_track = track(
+            "spotify",
+            "sp1",
+            "Pappa Cha Birthday",
+            "Avadhoot Gupte",
+            216_000,
+            Some("INZ03-14-11432"),
+        );
+        let target = target_track.info().unwrap();
+        let templates = vec![String::from("ytsearch:\"%ISRC%\""), String::from("ytsearch:%QUERY%")];
+        let queries = expand_mirror_queries(target, &templates);
+        assert_eq!(queries[0].query, "ytsearch:\"INZ031411432\"");
+        assert!(queries[0].isrc);
+
+        let label_hit = track(
+            "youtube",
+            "y-MB-nxgByI",
+            "Pappa Cha Birthday (From \"Ghe Double\")",
+            "Ekvira Music",
+            216_000,
+            None,
+        );
+        let wrong_variant = track(
+            "youtube",
+            "slowed1",
+            "Pappa Cha Birthday (Slowed & Reverb)",
+            "Ekvira Music",
+            216_000,
+            None,
+        );
+        let picked = pick_candidate(
+            target,
+            LoadOutcome::Search(vec![wrong_variant, label_hit]),
+            "spotify",
+            true,
+        );
+        assert_eq!(
+            picked.and_then(|t| t.info().map(|i| i.identifier.clone())).as_deref(),
+            Some("y-MB-nxgByI")
+        );
     }
 }

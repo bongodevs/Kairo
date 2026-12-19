@@ -48,7 +48,7 @@ gaana = true
 
 # Mirror resolution order (`%ISRC%`, `%QUERY%`) for metadata-only sources (per-source override: `[sources.<name>].mirrors`).
 [sources]
-mirrors = ["jssearch:%QUERY%"]
+mirrors = ['ytsearch:"%ISRC%"', "ytsearch:%QUERY%", "jssearch:%QUERY%"]
 
 # Spotify metadata source (open.spotify.com URLs, spsearch:, sprec:, spprev:), plays via mirrors.
 [sources.spotify]

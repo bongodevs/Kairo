@@ -45,6 +45,11 @@ impl SourceContext {
     }
 
     #[must_use]
+    pub(crate) fn sb_http(&self) -> &HttpClient {
+        &self.sb_http
+    }
+
+    #[must_use]
     pub fn http_input(&self, url: &str) -> Input {
         self.http_input_with_headers(url, std::iter::empty::<(&str, &str)>())
     }
@@ -89,6 +94,9 @@ pub trait AudioSource: Send + Sync {
     fn mirror_providers(&self) -> Option<&[String]> {
         None
     }
+
+    /// Populates missing metadata (such as ISRC) right before mirror lookup.
+    async fn enrich_mirror_track(&self, _track: &mut Track, _ctx: &SourceContext) {}
 
     /// Fast pre-check before `load` runs network or disk I/O.
     fn can_handle(&self, identifier: &str) -> bool;

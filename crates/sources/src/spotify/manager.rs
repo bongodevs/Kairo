@@ -15,6 +15,7 @@ use crate::source::{AudioSource, LoadOutcome, SourceContext};
 
 const EMBED_URL: &str = "https://open.spotify.com/embed/track/4cOdK2wGLETKBW3PvgPWqT";
 const PARTNER_API: &str = "https://api-partner.spotify.com/pathfinder/v1/query";
+const TRACK_METADATA_API: &str = "https://spclient.wg.spotify.com/metadata/4/track/";
 const WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.6998.178 Spotify/1.2.65.255 Safari/537.36";
 const APP_VERSION: &str = "1.2.80.289.gd6b01cc3";
 const TOKEN_SKEW_MS: u64 = 30_000;
@@ -150,6 +151,45 @@ impl SpotifySource {
         Err(String::from("Spotify authentication failed"))
     }
 
+    async fn fetch_isrc(&self, track_id: &str) -> Option<String> {
+        let gid = model::spotify_id_to_hex(track_id)?;
+        let url = format!("{TRACK_METADATA_API}{gid}?market=from_token");
+        for attempt in 0..2 {
+            let token = match self.access_token().await {
+                Ok(t) => t,
+                Err(e) => {
+                    tracing::debug!(track_id, err = %e, "spotify ISRC token fetch failed");
+                    return None;
+                }
+            };
+            let res = self
+                .client
+                .get(&url)
+                .header("User-Agent", WEB_UA)
+                .header("Accept", "application/json")
+                .bearer_auth(token)
+                .send()
+                .await;
+            let res = match res {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::debug!(track_id, err = %e, "spotify ISRC metadata request failed");
+                    return None;
+                }
+            };
+            if res.status().as_u16() == 401 && attempt == 0 {
+                *self.token.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                continue;
+            }
+            if !res.status().is_success() {
+                return None;
+            }
+            let json = res.json::<Value>().await.ok()?;
+            return model::parse_spclient_isrc(&json);
+        }
+        None
+    }
+
     async fn search(&self, query: &str, preview: bool) -> Result<LoadOutcome, String> {
         let data = self
             .query(
@@ -219,8 +259,16 @@ impl SpotifySource {
         let Some(union) = data.pointer("/data/trackUnion") else {
             return Ok(LoadOutcome::Empty);
         };
-        Ok(model::parse_track(union, preview, None, None, None)
-            .map_or(LoadOutcome::Empty, LoadOutcome::Track))
+        let Some(mut track) = model::parse_track(union, preview, None, None, None) else {
+            return Ok(LoadOutcome::Empty);
+        };
+        if !preview
+            && track.info().is_some_and(|i| i.isrc.is_none())
+            && let Some(isrc) = self.fetch_isrc(id).await
+        {
+            model::set_track_isrc(&mut track, isrc);
+        }
+        Ok(LoadOutcome::Track(track))
     }
 
     async fn playlist(&self, id: &str, preview: bool) -> Result<LoadOutcome, String> {
@@ -415,6 +463,22 @@ impl AudioSource for SpotifySource {
 
     fn mirror_providers(&self) -> Option<&[String]> {
         Some(&self.mirrors)
+    }
+
+    async fn enrich_mirror_track(&self, track: &mut Track, _ctx: &SourceContext) {
+        let Some(info) = track.info() else {
+            return;
+        };
+        if info.isrc.is_some() || info.identifier.is_empty() || info.identifier == "local" {
+            return;
+        }
+        if crate::mirror::preview_url(track).ok().flatten().is_some() {
+            return;
+        }
+        let id = info.identifier.clone();
+        if let Some(isrc) = self.fetch_isrc(&id).await {
+            model::set_track_isrc(track, isrc);
+        }
     }
 
     fn can_handle(&self, identifier: &str) -> bool {

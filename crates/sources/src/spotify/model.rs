@@ -205,6 +205,48 @@ fn join_artists(artists: Option<&Vec<Value>>) -> String {
     if names.is_empty() { String::from(UNKNOWN_AUTHOR) } else { names.join(", ") }
 }
 
+pub(crate) fn spotify_id_to_hex(id: &str) -> Option<String> {
+    if id.is_empty() {
+        return None;
+    }
+    let mut acc = 0u128;
+    for byte in id.bytes() {
+        let digit = match byte {
+            b'0'..=b'9' => u128::from(byte - b'0'),
+            b'a'..=b'z' => u128::from(byte - b'a' + 10),
+            b'A'..=b'Z' => u128::from(byte - b'A' + 36),
+            _ => return None,
+        };
+        acc = acc.checked_mul(62)?.checked_add(digit)?;
+    }
+    Some(format!("{acc:032x}"))
+}
+
+pub(crate) fn parse_spclient_isrc(data: &Value) -> Option<String> {
+    let entries = data.get("external_id").and_then(Value::as_array)?;
+    for entry in entries {
+        let kind = entry.get("type").and_then(Value::as_str)?;
+        if kind.eq_ignore_ascii_case("isrc") {
+            return entry
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+        }
+    }
+    None
+}
+
+pub(crate) fn set_track_isrc(track: &mut Track, isrc: String) {
+    let Some(mut info) = track.info().cloned() else {
+        return;
+    };
+    info.isrc = Some(isrc);
+    let data = track.source_data().clone();
+    track.resolve(info, data);
+}
+
 fn insert_opt(map: &mut Map<String, Value>, key: &str, value: Option<String>) {
     map.insert(key.to_owned(), value.map_or(Value::Null, Value::String));
 }

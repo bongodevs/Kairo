@@ -323,7 +323,7 @@ impl GuildPlayer {
             track: &track,
             input,
             volume: vol,
-            paused: pause,
+            paused: pause || pos_ms > 0,
             generation,
             end_reason: Arc::clone(&end_reason),
             end_emitted: Arc::clone(&end_emitted),
@@ -339,6 +339,9 @@ impl GuildPlayer {
 
         if pos_ms > 0 {
             let _ = handle.seek_async(Duration::from_millis(pos_ms)).await;
+            if !pause {
+                let _ = handle.play();
+            }
         }
 
         self.paused.store(pause, Ordering::Release);
