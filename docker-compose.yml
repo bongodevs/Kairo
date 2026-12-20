@@ -1,0 +1,17 @@
+services:
+  kairo:
+    image: ${KAIRO_IMAGE:-ghcr.io/bongodevs/kairo:latest}
+    container_name: kairo
+    restart: unless-stopped
+    ports:
+      - "${KAIRO_PORT:-2333}:2333"
+    environment:
+      KAIRO_CONFIG: /app/config.toml
+      RUST_LOG: ${RUST_LOG:-info}
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - ./config.toml:/app/config.toml:ro
+      # - ./config.local.toml:/app/config.toml:ro
