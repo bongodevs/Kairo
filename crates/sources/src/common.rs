@@ -183,3 +183,18 @@ pub(crate) fn now_ms() -> u64 {
 pub(crate) fn load_error(message: String, severity: ExceptionSeverity) -> LoadOutcome {
     LoadOutcome::Error { cause: message.clone(), message, severity }
 }
+
+#[must_use]
+pub(crate) fn unescape_html(input: &str) -> String {
+    if !input.contains('&') {
+        return input.to_owned();
+    }
+    input
+        .replace("&quot;", "\"")
+        .replace("&#34;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}

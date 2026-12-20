@@ -1,7 +1,7 @@
 use kairo_core::track::{Track, UNKNOWN_AUTHOR, UNKNOWN_TITLE};
 use serde_json::Value;
 
-use crate::common::{ExtendedMeta, TrackSpec, build_track, id_str};
+use crate::common::{ExtendedMeta, TrackSpec, build_track, id_str, unescape_html};
 
 pub(crate) const SOURCE: &str = "bandcamp";
 pub(crate) const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
@@ -18,20 +18,6 @@ pub(crate) fn extract_tralbum(html: &str) -> Result<Value, String> {
         .ok_or_else(|| String::from("Bandcamp data-tralbum attribute truncated"))?;
     let decoded = unescape_html(raw);
     serde_json::from_str(&decoded).map_err(|e| format!("invalid Bandcamp metadata JSON: {e}"))
-}
-
-pub(crate) fn unescape_html(input: &str) -> String {
-    if !input.contains('&') {
-        return input.to_owned();
-    }
-    input
-        .replace("&quot;", "\"")
-        .replace("&#34;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
 }
 
 pub(crate) fn artwork_url(tralbum: &Value) -> Option<String> {

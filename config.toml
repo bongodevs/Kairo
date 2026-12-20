@@ -49,6 +49,8 @@ gaana = true
 # Mirror resolution order (`%ISRC%`, `%QUERY%`) for metadata-only sources (per-source override: `[sources.<name>].mirrors`).
 [sources]
 mirrors = ['ytsearch:"%ISRC%"', "ytsearch:%QUERY%", "jssearch:%QUERY%"]
+# Optional Deezer ISRC mirror (requires `masterDecryptionKey` + `arls`/`keysApi` in `[sources.deezer]`):
+# mirrors = ["dzisrc:%ISRC%", 'ytsearch:"%ISRC%"', "ytsearch:%QUERY%", "jssearch:%QUERY%"]
 
 # Spotify metadata source (open.spotify.com URLs, spsearch:, sprec:, spprev:), plays via mirrors.
 [sources.spotify]
@@ -191,6 +193,34 @@ playlistLoadLimit = 6
 
 # Twitch live stream source (`twitch.tv/<channel>`), plays live audio/HLS.
 [sources.twitch]
+enabled = true
+
+# Bilibili source (`bilibili.com/video/BV...` or `av...`), audio-only DASH or muxed MP4.
+[sources.bilibili]
+enabled = true
+
+# TikTok source (`tiktok.com/@user/video/<id>`, `vm.tiktok.com`), public video audio extraction.
+[sources.tiktok]
+enabled = true
+
+# Instagram source (`instagram.com/{p,reel,reels}/<code>`), public media embed/GraphQL.
+[sources.instagram]
+enabled = true
+
+# Reddit source (`reddit.com/r/.../comments/...`, `redd.it/...`), direct audio or v.redd.it audio.
+[sources.reddit]
+enabled = true
+
+# Twitter/X source (`x.com/<user>/status/<id>`), public video audio extraction.
+[sources.twitter]
+enabled = true
+
+# Vimeo source (`vimeo.com/<id>`), public progressive MP4 or HLS audio streams.
+[sources.vimeo]
+enabled = true
+
+# Telegram source (`t.me/<channel>/<message>`), direct public media files.
+[sources.telegram]
 enabled = true
 
 # Outbound proxy for the generic HTTP source. A blank `proxyHost` disables it.

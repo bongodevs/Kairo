@@ -34,7 +34,22 @@ pub(crate) fn liked_user_regex() -> &'static Regex {
 
 pub(crate) fn pick_transcoding_identifier(track: &Value) -> Option<String> {
     let transcodings = track.pointer("/media/transcodings")?.as_array()?;
+    let auth = track
+        .get("track_authorization")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let attach_auth = |url: &str| match auth {
+        Some(tok) if !url.contains("track_authorization=") => {
+            let sep = if url.contains('?') { '&' } else { '?' };
+            format!("{url}{sep}track_authorization={}", common::encode_uri_component(tok))
+        }
+        _ => url.to_owned(),
+    };
+
     let mut opus_hls = None;
+    let mut aac_hls = None;
     let mut mp3_hls = None;
     let mut mp3_prog = None;
 
@@ -45,14 +60,16 @@ pub(crate) fn pick_transcoding_identifier(track: &Value) -> Option<String> {
         let proto = tc.pointer("/format/protocol").and_then(Value::as_str).unwrap_or("");
         let mime = tc.pointer("/format/mime_type").and_then(Value::as_str).unwrap_or("");
         if proto == "hls" && mime.contains("ogg") && opus_hls.is_none() {
-            opus_hls = Some(format!("O:{url}"));
+            opus_hls = Some(format!("O:{}", attach_auth(url)));
+        } else if proto == "hls" && mime.contains("mp4") && aac_hls.is_none() {
+            aac_hls = Some(format!("U:{}", attach_auth(url)));
         } else if proto == "hls" && mime.contains("mpeg") && mp3_hls.is_none() {
-            mp3_hls = Some(format!("U:{url}"));
+            mp3_hls = Some(format!("U:{}", attach_auth(url)));
         } else if proto == "progressive" && mime.contains("mpeg") && mp3_prog.is_none() {
-            mp3_prog = Some(format!("M:{url}"));
+            mp3_prog = Some(format!("M:{}", attach_auth(url)));
         }
     }
-    opus_hls.or(mp3_hls).or(mp3_prog)
+    opus_hls.or(aac_hls).or(mp3_hls).or(mp3_prog)
 }
 
 pub(crate) fn parse_track(track: &Value, filter_previews: bool) -> Option<Track> {
