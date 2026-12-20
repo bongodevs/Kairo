@@ -239,7 +239,7 @@ impl SourceRegistry {
     pub async fn open_mirror(&self, track: &Track, providers: &[String]) -> Result<Input, String> {
         if let Some(url) = mirror::preview_url(track)? {
             return Ok(if url.contains(".m3u8") {
-                self.ctx.hls_input(&url)
+                self.ctx.vod_hls_input(&url)
             } else {
                 self.ctx.http_input(&url)
             });

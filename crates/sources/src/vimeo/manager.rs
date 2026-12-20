@@ -131,9 +131,9 @@ impl AudioSource for VimeoSource {
                     && let Ok(m3u8) = res.text().await
                     && let Some(audio_url) = model::extract_hls_audio_url(&m3u8, &master_url)
                 {
-                    return Ok(ctx.hls_input(&audio_url));
+                    return Ok(ctx.vod_hls_input(&audio_url));
                 }
-                Ok(ctx.hls_input(&master_url))
+                Ok(ctx.vod_hls_input(&master_url))
             }
         }
     }

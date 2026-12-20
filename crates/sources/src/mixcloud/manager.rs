@@ -202,7 +202,7 @@ impl AudioSource for MixcloudSource {
             .ok_or_else(|| String::from("Mixcloud track missing streamInfo"))?;
         if let Some(enc) = stream.get("hlsUrl").and_then(Value::as_str).filter(|s| !s.is_empty()) {
             let url = model::decrypt_stream_url(enc)?;
-            return Ok(ctx.hls_input(&url));
+            return Ok(ctx.vod_hls_input(&url));
         }
         let enc = stream
             .get("url")

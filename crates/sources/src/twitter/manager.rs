@@ -107,7 +107,7 @@ impl AudioSource for TwitterSource {
         .ok_or_else(|| String::from("Tweet contains no playable video"))?;
 
         Ok(if stream_url.contains(".m3u8") {
-            ctx.hls_input(&stream_url)
+            ctx.vod_hls_input(&stream_url)
         } else {
             ctx.http_input(&stream_url)
         })

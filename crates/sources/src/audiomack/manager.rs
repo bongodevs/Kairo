@@ -335,7 +335,7 @@ impl AudioSource for AudiomackSource {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| format!("Audiomack response missing streaming_url: {data}"))?;
         Ok(if stream_url.contains(".m3u8") {
-            ctx.hls_input(stream_url)
+            ctx.vod_hls_input(stream_url)
         } else {
             ctx.http_input(stream_url)
         })
