@@ -204,6 +204,8 @@ pub(crate) async fn update_player(
         bitrate: state.opus_bitrate,
         connect_timeout: state.voice_connect_timeout,
         default_crossfade: state.default_crossfade,
+        start: state.start,
+        stuck_threshold: state.stuck_threshold,
     };
     let Some(player) = state.sessions.get_or_create_player(&session_id, guild_id, runtime) else {
         return (StatusCode::NOT_FOUND, "Session not found").into_response();

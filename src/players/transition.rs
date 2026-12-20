@@ -18,6 +18,46 @@ const MIN_AUTO_FADE_MS: u64 = 200;
 
 pub(super) type OpenSlot = Arc<tokio::sync::Mutex<Option<Result<Input, String>>>>;
 
+#[derive(Default)]
+pub(super) struct StuckState {
+    armed: AtomicBool,
+    emitted: AtomicBool,
+    last_progress_ms: AtomicU64,
+    last_play_time_ms: AtomicU64,
+}
+
+impl StuckState {
+    pub(super) fn record(&self, now_ms: u64, play_time_ms: u64) {
+        if !self.armed.load(Ordering::Acquire) {
+            self.last_play_time_ms.store(play_time_ms, Ordering::Release);
+            self.last_progress_ms.store(now_ms, Ordering::Release);
+            self.armed.store(true, Ordering::Release);
+            return;
+        }
+        let prev = self.last_play_time_ms.load(Ordering::Acquire);
+        if play_time_ms > prev {
+            self.last_play_time_ms.store(play_time_ms, Ordering::Release);
+            self.last_progress_ms.store(now_ms, Ordering::Release);
+        }
+    }
+
+    pub(super) fn reset_clock(&self, now_ms: u64) {
+        if self.armed.load(Ordering::Acquire) {
+            self.last_progress_ms.store(now_ms, Ordering::Release);
+        }
+    }
+
+    pub(super) fn is_due(&self, now_ms: u64, threshold_ms: u64) -> bool {
+        self.armed.load(Ordering::Acquire)
+            && !self.emitted.load(Ordering::Acquire)
+            && now_ms.saturating_sub(self.last_progress_ms.load(Ordering::Acquire)) >= threshold_ms
+    }
+
+    pub(super) fn claim(&self) -> bool {
+        self.emitted.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+}
+
 pub(super) struct ActiveTrack {
     pub(super) generation: u64,
     pub(super) track: Track,
@@ -26,6 +66,7 @@ pub(super) struct ActiveTrack {
     pub(super) end_emitted: Arc<AtomicBool>,
     pub(super) end_ms: Arc<std::sync::Mutex<Option<u64>>>,
     pub(super) last_pos_ms: Arc<AtomicU64>,
+    pub(super) stuck: Arc<StuckState>,
 }
 
 impl Clone for ActiveTrack {
@@ -38,6 +79,7 @@ impl Clone for ActiveTrack {
             end_emitted: Arc::clone(&self.end_emitted),
             end_ms: Arc::clone(&self.end_ms),
             last_pos_ms: Arc::clone(&self.last_pos_ms),
+            stuck: Arc::clone(&self.stuck),
         }
     }
 }
@@ -95,6 +137,7 @@ impl ActiveFade {
             end_emitted: self.in_end_emitted,
             end_ms: self.in_end_ms,
             last_pos_ms: Arc::new(AtomicU64::new(initial_pos)),
+            stuck: Arc::new(StuckState::default()),
         }
     }
 }

@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kairo_core::track::TrackSnapshot;
 use kairo_core::track::codec::TrackCodecs;
@@ -33,6 +33,8 @@ pub(crate) struct PlayerRuntime {
     pub(crate) bitrate: Bitrate,
     pub(crate) connect_timeout: Duration,
     pub(crate) default_crossfade: Option<CrossfadeOptions>,
+    pub(crate) start: Instant,
+    pub(crate) stuck_threshold: Duration,
 }
 
 pub(crate) struct PlayerSnapshot {
