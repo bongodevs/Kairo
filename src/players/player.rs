@@ -1,0 +1,494 @@
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use kairo_core::Millis;
+use kairo_core::filters::Filters;
+use kairo_core::track::Track;
+use kairo_core::track::codec::TrackCodecs;
+use kairo_filter::{CrossfadeOptions, KairoFilterChain, TapeController, TapeOptions};
+use serde_json::{Map, Value};
+use songbird::Config as DriverConfig;
+use songbird::events::{Event, EventData, TrackEvent};
+use songbird::id::{ChannelId, GuildId as SbGuildId, UserId};
+use songbird::tracks::Track as SbTrack;
+use songbird::{ConnectionInfo, CoreEvent, Driver};
+
+use super::GuildId;
+use super::events::{
+    DriverDisconnectHandler, TrackEndHandler, TrackErrorHandler, TrackWatchHandler,
+    encode_player_update,
+};
+pub(crate) use super::settings::{CrossfadeSettings, PlayerRuntime, PlayerSnapshot, VoiceState};
+use super::transition::{ActiveFade, ActiveTrack, TrackInit};
+use crate::utils::locked;
+
+pub(crate) struct GuildPlayer {
+    pub(crate) guild_id: GuildId,
+    pub(super) runtime: PlayerRuntime,
+    driver: Mutex<Option<Driver>>,
+    voice_connect: tokio::sync::Mutex<()>,
+    pub(super) current: Mutex<Option<ActiveTrack>>,
+    pub(super) next_track: Mutex<Option<Track>>,
+    crossfade_override: Mutex<Option<Option<CrossfadeOptions>>>,
+    pub(super) active_fade: Mutex<Option<ActiveFade>>,
+    pub(super) fade_starting: AtomicBool,
+    pub(super) tape: Arc<TapeController>,
+    pub(super) generation: AtomicU64,
+    volume: AtomicU16,
+    pub(super) paused: AtomicBool,
+    pub(crate) connected: Arc<AtomicBool>,
+    voice: Mutex<VoiceState>,
+    filters: Mutex<Filters>,
+    filters_wire: Mutex<Map<String, Value>>,
+}
+
+impl GuildPlayer {
+    pub(crate) fn new(guild_id: GuildId, runtime: PlayerRuntime) -> Arc<Self> {
+        let mut filters_wire = Map::new();
+        filters_wire.insert(String::from("pluginFilters"), Value::Object(Map::new()));
+        Arc::new(Self {
+            guild_id,
+            runtime,
+            driver: Mutex::new(None),
+            voice_connect: tokio::sync::Mutex::new(()),
+            current: Mutex::new(None),
+            next_track: Mutex::new(None),
+            crossfade_override: Mutex::new(None),
+            active_fade: Mutex::new(None),
+            fade_starting: AtomicBool::new(false),
+            tape: Arc::new(TapeController::new()),
+            generation: AtomicU64::new(0),
+            volume: AtomicU16::new(100),
+            paused: AtomicBool::new(false),
+            connected: Arc::new(AtomicBool::new(false)),
+            voice: Mutex::new(VoiceState::default()),
+            filters: Mutex::new(Filters::default()),
+            filters_wire: Mutex::new(filters_wire),
+        })
+    }
+
+    pub(crate) const fn guild_id(&self) -> GuildId {
+        self.guild_id
+    }
+
+    pub(crate) fn codecs(&self) -> &TrackCodecs {
+        &self.runtime.codecs
+    }
+
+    pub(crate) fn is_playing(&self) -> bool {
+        locked(&self.current).is_some() && !self.paused.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn has_active_track(&self) -> bool {
+        locked(&self.current).is_some()
+    }
+
+    pub(super) fn master_volume_gain(&self) -> f32 {
+        f32::from(self.volume.load(Ordering::Acquire)) / 100.0
+    }
+
+    pub(crate) fn effective_crossfade_options(&self) -> Option<CrossfadeOptions> {
+        locked(&self.crossfade_override).unwrap_or(self.runtime.default_crossfade)
+    }
+
+    pub(crate) fn set_crossfade(&self, override_opts: Option<Option<CrossfadeOptions>>) {
+        *locked(&self.crossfade_override) = override_opts;
+    }
+
+    pub(crate) fn set_next_track(&self, track: Option<Track>) {
+        *locked(&self.next_track) = track;
+    }
+
+    pub(crate) fn set_tape(&self, options: Option<TapeOptions>) {
+        self.tape.set_options(options);
+        if let Some(opts) = options {
+            let _ = opts;
+            if self.paused.load(Ordering::Acquire) {
+                self.tape.snap_paused();
+            }
+        } else if self.paused.load(Ordering::Acquire) {
+            if let Some(active) = locked(&self.current).as_ref() {
+                let _ = active.handle.pause();
+            }
+            if let Some(fade) = locked(&self.active_fade).as_ref() {
+                let _ = fade.in_handle.pause();
+            }
+        }
+    }
+
+    pub(crate) async fn snapshot(&self) -> PlayerSnapshot {
+        let active = locked(&self.current).clone();
+        let next_track =
+            locked(&self.next_track).as_ref().map(|t| t.snapshot(t.initial_position()));
+        let crossfade = CrossfadeSettings::from_engine(self.effective_crossfade_options());
+        let (connected, ping) = self.connection_state();
+        let (track, position) = match active {
+            Some(active) => {
+                let fallback = active.track.initial_position().get();
+                let pos = if connected {
+                    match tokio::time::timeout(Duration::from_millis(50), active.handle.get_info())
+                        .await
+                    {
+                        Ok(Ok(info)) => {
+                            u64::try_from(info.position.as_millis()).unwrap_or(u64::MAX)
+                        }
+                        _ => fallback,
+                    }
+                } else {
+                    fallback
+                };
+                (Some(active.track.snapshot(Millis::new(pos))), pos)
+            }
+            None => (None, 0),
+        };
+        PlayerSnapshot {
+            track,
+            next_track,
+            crossfade,
+            position,
+            volume: self.volume.load(Ordering::Acquire),
+            paused: self.paused.load(Ordering::Acquire),
+            connected,
+            ping,
+            voice: locked(&self.voice).clone(),
+            filters: locked(&self.filters_wire).clone(),
+        }
+    }
+
+    pub(crate) async fn update_message(&self) -> Option<String> {
+        let snap = self.snapshot().await;
+        encode_player_update(self.guild_id, snap.position, snap.connected, snap.ping)
+    }
+
+    pub(crate) async fn emit_update(&self) {
+        if let Some(msg) = self.update_message().await {
+            self.runtime.sessions.send_update(&self.runtime.session_id, self.guild_id, msg);
+        }
+    }
+
+    pub(crate) fn connection_state(&self) -> (bool, i64) {
+        let connected = self.connected.load(Ordering::Acquire);
+        let ping = if connected {
+            locked(&self.driver).as_ref().map_or(-1, Driver::ping_millis)
+        } else {
+            -1
+        };
+        (connected, ping)
+    }
+
+    pub(crate) async fn connect_voice(
+        self: &Arc<Self>,
+        channel_id: u64,
+        user_id: u64,
+        voice: VoiceState,
+    ) -> Result<bool, String> {
+        let _guard = self.voice_connect.lock().await;
+        if *locked(&self.voice) == voice && self.connected.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        let Some(channel) = std::num::NonZeroU64::new(channel_id) else {
+            return Err(String::from("channelId must be non-zero"));
+        };
+        let Some(user) = std::num::NonZeroU64::new(user_id) else {
+            return Err(String::from("userId must be non-zero"));
+        };
+        let Some(guild) = std::num::NonZeroU64::new(self.guild_id.get()) else {
+            return Err(String::from("guildId must be non-zero"));
+        };
+
+        let connect_fut = self.with_driver(|driver| {
+            let info = ConnectionInfo {
+                channel_id: ChannelId(channel),
+                endpoint: voice.endpoint.clone(),
+                guild_id: SbGuildId(guild),
+                session_id: voice.session_id.clone(),
+                token: voice.token.clone(),
+                user_id: UserId(user),
+            };
+            driver.connect(info)
+        });
+        connect_fut.await.map_err(|e| e.to_string())?;
+        self.connected.store(true, Ordering::Release);
+        *locked(&self.voice) = voice;
+        Ok(true)
+    }
+
+    pub(super) fn with_driver<R>(self: &Arc<Self>, f: impl FnOnce(&mut Driver) -> R) -> R {
+        let mut guard = locked(&self.driver);
+        let driver = guard.get_or_insert_with(|| {
+            let cfg = DriverConfig::default()
+                .use_softclip(true)
+                .driver_timeout(Some(self.runtime.connect_timeout))
+                .scheduler(self.runtime.scheduler.clone());
+            let mut driver = Driver::new(cfg);
+            driver.set_bitrate(self.runtime.bitrate);
+            let filters = *locked(&self.filters);
+            if let Ok(chain) = KairoFilterChain::with_tape(filters, Some(Arc::clone(&self.tape))) {
+                driver.set_filters(vec![Box::new(chain)]);
+            }
+            driver.add_global_event(
+                Event::Core(CoreEvent::DriverDisconnect),
+                DriverDisconnectHandler { player: Arc::downgrade(self) },
+            );
+            driver
+        });
+        f(driver)
+    }
+
+    pub(super) fn build_sb_track(self: &Arc<Self>, init: TrackInit<'_>) -> SbTrack {
+        let mut sb_track = SbTrack::from(init.input).volume(init.volume);
+        if init.paused {
+            sb_track = sb_track.pause();
+        }
+        sb_track.events.add_event(
+            EventData::new(
+                Event::Track(TrackEvent::End),
+                TrackEndHandler {
+                    player: Arc::downgrade(self),
+                    generation: init.generation,
+                    track: init.track.make_clone(),
+                    end_reason: Arc::clone(&init.end_reason),
+                    end_emitted: init.end_emitted,
+                },
+            ),
+            Duration::ZERO,
+        );
+        sb_track.events.add_event(
+            EventData::new(
+                Event::Track(TrackEvent::Error),
+                TrackErrorHandler {
+                    player: Arc::downgrade(self),
+                    track: init.track.make_clone(),
+                    end_reason: Arc::clone(&init.end_reason),
+                },
+            ),
+            Duration::ZERO,
+        );
+        sb_track.events.add_event(
+            EventData::new(
+                Event::Periodic(Duration::from_millis(20), None),
+                TrackWatchHandler {
+                    player: Arc::downgrade(self),
+                    generation: init.generation,
+                    end_ms: init.end_ms,
+                    end_reason: init.end_reason,
+                },
+            ),
+            Duration::ZERO,
+        );
+        sb_track
+    }
+
+    pub(crate) async fn play(
+        self: &Arc<Self>,
+        track: Track,
+        start_ms: Option<u64>,
+        end_ms: Option<u64>,
+        pause: bool,
+    ) -> Result<(), String> {
+        self.start_track_internal(track, start_ms, end_ms, pause, true).await
+    }
+
+    pub(super) async fn start_track_internal(
+        self: &Arc<Self>,
+        mut track: Track,
+        start_ms: Option<u64>,
+        end_ms: Option<u64>,
+        pause: bool,
+        clear_pending: bool,
+    ) -> Result<(), String> {
+        if clear_pending {
+            self.cancel_active_fade();
+            *locked(&self.next_track) = None;
+        }
+        let input = self.runtime.sources.open_input(&track).await?;
+        let pos_ms = start_ms.unwrap_or_else(|| track.initial_position().get());
+        track.set_initial_position(Millis::new(pos_ms));
+        if clear_pending {
+            if pause {
+                self.tape.snap_paused();
+            } else {
+                self.tape.snap_playing();
+            }
+        }
+
+        let vol = self.master_volume_gain();
+        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let end_reason = Arc::new(Mutex::new(None));
+        let end_emitted = Arc::new(AtomicBool::new(false));
+        let end_ms = Arc::new(Mutex::new(end_ms));
+
+        let sb_track = self.build_sb_track(TrackInit {
+            track: &track,
+            input,
+            volume: vol,
+            paused: pause || pos_ms > 0,
+            generation,
+            end_reason: Arc::clone(&end_reason),
+            end_emitted: Arc::clone(&end_emitted),
+            end_ms: Arc::clone(&end_ms),
+        });
+
+        let handle = self.with_driver(|driver| {
+            if let Some(prev) = locked(&self.current).take() {
+                *locked(&prev.end_reason) = Some("replaced");
+            }
+            driver.play_only(sb_track)
+        });
+
+        if pos_ms > 0 {
+            let _ = handle.seek_async(Duration::from_millis(pos_ms)).await;
+            if !pause {
+                let _ = handle.play();
+            }
+        }
+
+        self.paused.store(pause, Ordering::Release);
+        *locked(&self.current) = Some(ActiveTrack {
+            generation,
+            track: track.make_clone(),
+            handle,
+            end_reason,
+            end_emitted,
+            end_ms,
+        });
+        self.runtime.sessions.set_player_playing(&self.runtime.session_id, self.guild_id, !pause);
+        self.emit_track_start(&track, pos_ms).await;
+        Ok(())
+    }
+
+    pub(crate) fn stop(&self) {
+        self.cancel_active_fade();
+        *locked(&self.next_track) = None;
+        self.tape.snap_playing();
+        if let Some(active) = locked(&self.current).as_ref() {
+            *locked(&active.end_reason) = Some("stopped");
+            let _ = active.handle.stop();
+        }
+    }
+
+    pub(crate) fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Release);
+        let handles = {
+            let mut list = Vec::with_capacity(2);
+            if let Some(active) = locked(&self.current).as_ref() {
+                list.push(active.handle.clone());
+            }
+            if let Some(fade) = locked(&self.active_fade).as_ref() {
+                list.push(fade.in_handle.clone());
+            }
+            list
+        };
+        let has_track = !handles.is_empty();
+        if paused {
+            self.tape.begin_pause(handles);
+        } else {
+            self.tape.begin_resume();
+            for handle in handles {
+                let _ = handle.play();
+            }
+        }
+        if has_track {
+            self.runtime.sessions.set_player_playing(
+                &self.runtime.session_id,
+                self.guild_id,
+                !paused,
+            );
+        }
+    }
+
+    pub(crate) fn set_volume(&self, volume: u16) {
+        let clamped = volume.min(1000);
+        self.volume.store(clamped, Ordering::Release);
+        let gain = f32::from(clamped) / 100.0;
+        if locked(&self.active_fade).is_some() {
+            if let Some(driver) = locked(&self.driver).as_mut() {
+                driver.set_crossfade_volume(gain);
+            }
+        } else if let Some(active) = locked(&self.current).as_ref() {
+            let _ = active.handle.set_volume(gain);
+        }
+    }
+
+    pub(crate) async fn seek(&self, position_ms: u64) -> Result<(), String> {
+        self.cancel_active_fade();
+        *locked(&self.next_track) = None;
+        self.tape.reset();
+        let handle = locked(&self.current).as_ref().map(|a| a.handle.clone());
+        if let Some(handle) = handle {
+            let _ = handle.set_volume(self.master_volume_gain());
+            handle
+                .seek_async(Duration::from_millis(position_ms))
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn set_end_time(&self, end_ms: Option<u64>) {
+        if let Some(active) = locked(&self.current).as_ref() {
+            *locked(&active.end_ms) = end_ms;
+        }
+    }
+
+    pub(crate) fn set_filters(
+        &self,
+        filters: Filters,
+        wire: Map<String, Value>,
+    ) -> Result<(), String> {
+        let chain = KairoFilterChain::with_tape(filters, Some(Arc::clone(&self.tape)))
+            .map_err(|e| e.to_string())?;
+        *locked(&self.filters) = filters;
+        *locked(&self.filters_wire) = wire;
+        if let Some(driver) = locked(&self.driver).as_mut() {
+            driver.set_filters(vec![Box::new(chain)]);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn shutdown(&self) {
+        let _guard = self.voice_connect.lock().await;
+        self.cancel_active_fade();
+        *locked(&self.next_track) = None;
+        self.tape.set_options(None);
+        if let Some(active) = locked(&self.current).take() {
+            *locked(&active.end_reason) = Some("cleanup");
+            let _ = active.handle.stop();
+        }
+        if let Some(mut driver) = locked(&self.driver).take() {
+            driver.stop();
+            driver.leave();
+        }
+        self.connected.store(false, Ordering::Release);
+        self.runtime.sessions.set_player_playing(&self.runtime.session_id, self.guild_id, false);
+    }
+
+    pub(super) fn clear_generation(&self, generation: u64) -> bool {
+        let cleared = {
+            let mut current = locked(&self.current);
+            if current.as_ref().is_some_and(|a| a.generation == generation) {
+                *current = None;
+                true
+            } else {
+                false
+            }
+        };
+        if cleared {
+            self.runtime.sessions.set_player_playing(
+                &self.runtime.session_id,
+                self.guild_id,
+                false,
+            );
+        }
+        cleared
+    }
+
+    pub(super) fn mark_disconnected(&self) {
+        self.connected.store(false, Ordering::Release);
+    }
+
+    pub(super) async fn send_lifecycle(&self, msg: String) {
+        self.runtime.sessions.send_lifecycle(&self.runtime.session_id, msg).await;
+    }
+}
