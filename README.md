@@ -2,47 +2,54 @@
 
 [![License](https://img.shields.io/github/license/bongodevs/Kairo?style=for-the-badge)](LICENSE)
 
-Kairo is a pure-Rust audio node for Discord bots compatible with the Lavalink v4 REST and WebSocket protocol. Existing Lavalink v4 clients can connect directly using the node address and configured password.
+> Lavalink v4 compatible Discord audio node written in pure Rust
 
-- Pure-Rust audio and voice pipeline: pure-Rust Opus (`opus-rs`), pure-Rust TLS (`rustls-rustcrypto`), and Discord DAVE end-to-end encryption (`davey`)
-- Built-in audio sources (`crates/sources`), mirror fallback engine, DSP filters (`crates/filter`), crossfade/gapless transitions, route planner, and optional Prometheus metrics
-- Custom pure-Rust Songbird driver submodule at [`crates/songbird`](crates/songbird)
+<p align="center">
+  <img src="assets/logo.png" alt="Kairo" width="260" />
+</p>
 
-## Workspace Layout
+Kairo implements the Lavalink v4 REST and WebSocket protocol, so existing Lavalink-compatible clients can connect using the node's address and password.
 
-- `kairo` (`src/`) — REST/WebSocket server, player registry, crossfade scheduler, telemetry, and configuration
-- [`crates/core`](crates/core) — Track/playlist models, binary track codecs, and core protocol types
-- [`crates/filter`](crates/filter) — Real-time DSP filters (`volume`, `equalizer`, `karaoke`, `timescale`, `tremolo`, `vibrato`, `rotation`, `distortion`, `channelMix`, `lowPass`, `highPass`, `biquad`, `cutoffLowPass`, `echo`, `normalization`)
-- [`crates/sources`](crates/sources) — Built-in music, creator, live-stream, and social media extractors plus mirror resolution and `keysApi` leasing
-- [`crates/songbird`](crates/songbird) — Pure-Rust Songbird voice driver fork with filter hooks and mixer crossfade
+- Pure-Rust audio and voice path: `opus-rs` Opus, `rustls-rustcrypto` TLS, and `davey` Discord DAVE E2EE (zero C dependencies in the audio/voice pipeline)
+- Built-in sources, DSP filters (`volume`, `equalizer`, `karaoke`, `timescale`, `tremolo`, `vibrato`, `rotation`, `distortion`, `channelMix`, `lowPass`, `highPass`, `biquad`, `cutoffLowPass`, `echo`, `normalization`), crossfade/gapless playback, route planner, and Prometheus `/metrics`
+- Workspace crates: `kairo` ([`src/`](src)), [`crates/core`](crates/core), [`crates/filter`](crates/filter), [`crates/sources`](crates/sources), and our Songbird fork [`bongodevs/songbird`](https://github.com/bongodevs/songbird) at [`crates/songbird`](crates/songbird)
 
-## Built-in Sources
+## Why this exists
 
-Configured in [`config.toml`](config.toml) (`✓` enabled by default, `🔑` requires keys/opt-in):
+Kairo started as a hobby project. We wanted more control over the audio node we use, so we decided to build our own.
 
-- ✓ **YouTube** (`ytsearch:`, `ytmsearch:`) — via external [`kairo-yt-resolver`](config.toml#L60-L65) (`SABR`, `HLS`, `CDN`)
-- ✓ **JioSaavn** (`jssearch:`, `jsrec:`) & **Gaana** (`gnsearch:`) — direct streams (add keys in `config.toml` for full encryption)
-- ✓ **Spotify** (`spsearch:`, `sprec:`) & **Apple Music** (`amsearch:`) — auto token + ISRC mirror playback ([Spotify `spDc`](https://open.spotify.com) optional)
-- ✓ **Deezer** (`dzsearch:`, `dzisrc:`) — mirror playback by default, or direct Blowfish with `arls` / `keysApi`
-- ✓ **Tidal** (`tdsearch:`), **Pandora** (`pdsearch:`), **Amazon Music** (`azsearch:`) — mirror playback (`[sources.tidal].token` needed for search)
-- ✓ **SoundCloud** (`scsearch:`), **Bandcamp** (`bcsearch:`), **Audius** (`ausearch:`), **Mixcloud** (`mcsearch:`), **Twitch** — work out of the box
-- ✓ **Bilibili**, **TikTok**, **Instagram**, **Reddit**, **Twitter/X**, **Vimeo**, **Telegram** — public link extractors (`http = true`)
-- 🔑 **Audiomack** (`amksearch:`) — needs OAuth keys ([Audiomack Developer](https://www.audiomack.com/developers))
-- 🔑 **Qobuz** (`qbsearch:`, `qbisrc:`), **Yandex Music** (`ymsearch:`), **VK Music** (`vksearch:`) — need your own user token
-- 🔑 **Local** (`local = false`) — set `local = true` in `[kairo.sources]` for local audio files
+We have a lot of respect for Lavalink and the people behind it. The protocol and ecosystem it built gave us a solid foundation to work from. Without Lavalink, Kairo probably wouldn't exist.
 
-Metadata-only sources resolve playback through `[sources].mirrors` (`%ISRC%`, `%QUERY%`; see [`config.toml`](config.toml#L49-L53)).
+Kairo isn't here to replace Lavalink. It's simply our own take on the problem, built because we wanted to learn, experiment, and make something of our own.
+
+## Sources
+
+Enabled in [`config.toml`](config.toml) by default:
+
+- ✓ YouTube (`ytsearch:`, `ytmsearch:`) — resolved through [`kairo-yt-resolver`](https://github.com/bongodevs/kairo-yt-resolver) (`SABR`, `HLS`, `CDN`; set `[sources.youtube].resolverUrl` or `KAIRO_YT_RESOLVER_URL`)
+- ✓ Spotify (`spsearch:`, `sprec:`), Apple Music (`amsearch:`), Tidal (`tdsearch:`), Pandora (`pdsearch:`), Amazon Music (`azsearch:`) — metadata + mirror playback
+- ✓ Deezer (`dzsearch:`, `dzisrc:`) — plays via mirrors, or direct Blowfish with `masterDecryptionKey` and `arls` / `[sources.keysApi]`
+- ✓ JioSaavn (`jssearch:`), Gaana (`gnsearch:`), SoundCloud (`scsearch:`), Bandcamp (`bcsearch:`), Audius (`ausearch:`), Mixcloud (`mcsearch:`), Twitch
+- ✓ Bilibili, TikTok, Instagram, Reddit, Twitter/X, Vimeo, Telegram, HTTP
+
+Disabled until configured:
+
+- Audiomack (`amksearch:`) — `consumerKey` / `consumerSecret` ([audiomack.com/developers](https://www.audiomack.com/developers))
+- Qobuz (`qbsearch:`, `qbisrc:`) — `userToken` ([qobuz.com](https://www.qobuz.com))
+- Yandex Music (`ymsearch:`) — `token` ([music.yandex.ru](https://music.yandex.ru))
+- VK Music (`vksearch:`) — `accessToken` ([vk.com](https://vk.com))
+- Local files — set `local = true` in `[kairo.sources]`
 
 ## Build from source
 
-`rust-toolchain.toml` pins the Rust toolchain components. Make sure the `crates/songbird` submodule is initialized:
+`rust-toolchain.toml` pins the Rust components the checks need. Pull the [`crates/songbird`](https://github.com/bongodevs/songbird) submodule and build:
 
 ```sh
 git submodule update --init --recursive
 cargo build --release
 ```
 
-The binary lands at `target/release/kairo`. Run the formatting, lint, and test checks with:
+The binary lands at `target/release/kairo`. Run the workspace checks with:
 
 ```sh
 cargo fmt --all -- --check
@@ -57,13 +64,19 @@ cp config.toml config.local.toml   # optional local overrides, ignored by git
 cargo run --release
 ```
 
-Kairo loads configuration from the first CLI argument, then `KAIRO_CONFIG`, then `config.local.toml`, then `config.toml` (falling back to built-in defaults if none exist). Keep tokens, decryption keys, and secrets in `config.local.toml` or environment variables rather than `config.toml`.
+If you enable YouTube, run [`kairo-yt-resolver`](https://github.com/bongodevs/kairo-yt-resolver) alongside Kairo (`resolverUrl = "http://127.0.0.1:8787"` by default).
 
-Once running, verify the node info endpoint using the password from `[kairo].password`:
+Kairo reads the config path from the first command-line argument, then `KAIRO_CONFIG`, then the first file that exists of `config.local.toml` and `config.toml`. Missing files fall back to the built-in defaults, so the node starts and logs that it is running unconfigured.
+
+Point your client at `http://<host>:2333` and use the password from `[kairo].password`. For a quick check:
 
 ```sh
 curl -H 'Authorization: youshallnotpass' http://localhost:2333/v4/info
 ```
+
+## Configuration
+
+[`config.toml`](config.toml) documents every setting: `[sources].mirrors` (`%ISRC%`, `%QUERY%`, plus optional `dzisrc:%ISRC%`), `[sources.keysApi]` (`KAIRO_KEYS_API_URL` / `KAIRO_KEYS_API_TOKEN`), `[crossfade]`, `[kairo.ratelimit]`, and `[metrics.prometheus]`. Keep secrets in `config.local.toml` (ignored by git, wins over `config.toml`) or environment variables.
 
 ## License
 
