@@ -10,11 +10,8 @@ members = [
     "crates/filter",
     "crates/sources",
 ]
-# The standalone crates and reference repos are excluded from the root workspace.
-exclude = [
-    "crates/songbird",
-    "reference",
-]
+# The standalone submodule crate is excluded from the root workspace.
+exclude = ["crates/songbird"]
 
 [workspace.package]
 version = "0.1.0"
