@@ -1,0 +1,263 @@
+# Kairo's runnable local configuration. Change this before exposing the node.
+
+[server]
+address = "0.0.0.0"
+port = 2333
+
+# HTTP/2 is opt-in, as in Spring Boot.
+[server.http2]
+enabled = false
+
+[kairo]
+password = "youshallnotpass"
+playerUpdateInterval = 5
+# The reference's native sender queue; Kairo has no equivalent queue and warns if this is set.
+# bufferDurationMs = 400
+frameBufferDurationMs = 5000
+trackStuckThresholdMs = 10000
+# Opus encoder quality, 0 to 10 (10 is best and most expensive).
+opusEncodingQuality = 10
+# Opus target bitrate in bit/s, 8000 to 320000; listening selected 128000.
+opusEncodingBitrate = 128000
+# Resampling quality: LOW, MEDIUM or HIGH.
+resamplingQuality = "LOW"
+useSeekGhosting = true
+sessionTimeout = 60
+
+# Upstream HTTP timeouts `kairo.timeouts` defaults.
+# [kairo.timeouts]
+# connectTimeoutMs = 3000
+# connectionRequestTimeoutMs = 3000
+# socketTimeoutMs = 3000
+
+[kairo.sources]
+http = true
+local = false
+youtube = true
+jiosaavn = true
+spotify = true
+gaana = true
+
+# Optional track crossfade and gapless defaults.
+# [crossfade]
+# enable = false
+# durationMs = 6000
+# manualDurationMs = 3500
+# curve = "sCurve" # linear | exp | log | sCurve | sinusoidal
+# gapless = true
+
+# Mirror resolution order (`%ISRC%`, `%QUERY%`) for metadata-only sources (per-source override: `[sources.<name>].mirrors`).
+[sources]
+mirrors = ['ytsearch:"%ISRC%"', "ytsearch:%QUERY%", "jssearch:%QUERY%"]
+# Optional Deezer ISRC mirror (requires `masterDecryptionKey` + `arls`/`keysApi` in `[sources.deezer]`):
+# mirrors = ["dzisrc:%ISRC%", 'ytsearch:"%ISRC%"', "ytsearch:%QUERY%", "jssearch:%QUERY%"]
+
+# Spotify metadata source (open.spotify.com URLs, spsearch:, sprec:, spprev:), plays via mirrors.
+[sources.spotify]
+enabled = true
+# spDc = ""
+playlistLoadLimit = 6
+albumLoadLimit = 6
+
+# YouTube source backed by external kairo-yt-resolver (direct CDN, HLS, and SABR playback).
+[sources.youtube]
+enabled = true
+resolverUrl = "http://127.0.0.1:8787"
+# apiToken = ""
+timeoutMs = 30000
+allowSearch = true
+allowDirectVideoIds = true
+allowDirectPlaylistIds = true
+playlistLoadLimit = 6
+
+# Direct JioSaavn source configuration (set `secretKey` for direct full-track DES decryption).
+[sources.jiosaavn]
+enabled = true
+# secretKey = "12345678"
+artistTopTracks = 20
+
+# Gaana source (`gaana.com/{song,album,playlist,artist}` URLs and `gnsearch:`), plays via HLS.
+[sources.gaana]
+enabled = true
+# streamKey = "16-byte-key"
+# streamIv = "16-byte-iv"
+streamQuality = "high"
+searchLimit = 10
+playlistLoadLimit = 50
+albumLoadLimit = 50
+artistLoadLimit = 20
+
+# Apple Music metadata source (`music.apple.com`, `amsearch:`, `amprev:`), plays via mirrors.
+[sources.applemusic]
+enabled = true
+# mediaApiToken = ""
+countryCode = "US"
+playlistLoadLimit = 6
+albumLoadLimit = 6
+
+# Deezer source (`deezer.com`, `dzsearch:`, `dzisrc:`, `dzrec:`, `dzprev:`), direct Blowfish or mirror fallback.
+[sources.deezer]
+enabled = true
+# masterDecryptionKey = ""
+# arls = []
+formats = ["MP3_128", "MP3_64"]
+mirrorFallback = true
+
+# Optional shared keys-api pool for Deezer ARL rotation (`KAIRO_KEYS_API_URL` / `KAIRO_KEYS_API_TOKEN` env fallback).
+# [sources.keysApi]
+# enabled = false
+# url = "https://keys.example.com"
+# token = ""
+# rotationThreshold = 1
+# timeoutSeconds = 10
+# [sources.keysApi.providers]
+# deezer = "deezer"
+
+# Tidal metadata source (`tidal.com`, `tdsearch:`, `tdrec:`), plays via mirrors.
+[sources.tidal]
+enabled = true
+# token = ""
+countryCode = "US"
+playlistLoadLimit = 50
+albumLoadLimit = 50
+artistLoadLimit = 20
+
+# Pandora metadata source (`pandora.com`, `pdsearch:`, `pdrec:`), plays via mirrors.
+[sources.pandora]
+enabled = true
+searchLimit = 10
+# csrfToken = ""
+
+# Amazon Music metadata source (`music.amazon.*`, `azsearch:`), plays via mirrors.
+[sources.amazonmusic]
+enabled = true
+
+# SoundCloud source (`soundcloud.com`, `scsearch:`), HLS/MP3 direct playback.
+[sources.soundcloud]
+enabled = true
+allowSearch = true
+# clientId = ""
+filterOutPreviewTracks = false
+
+# Qobuz source (`qobuz.com`, `qbsearch:`, `qbisrc:`, `qbrec:`), requires `userToken`.
+[sources.qobuz]
+enabled = false
+# userToken = ""
+# appId = ""
+# appSecret = ""
+albumLoadLimit = 500
+playlistLoadLimit = 1000
+artistLoadLimit = 10
+
+# Yandex Music source (`music.yandex.*`, `ymsearch:`, `ymrec:`), requires `token`.
+[sources.yandexmusic]
+enabled = false
+# token = ""
+playlistLoadLimit = 6
+albumLoadLimit = 6
+artistLoadLimit = 20
+
+# VK Music source (`vk.com/audio...`, `vksearch:`, `vkrec:`), requires `accessToken`.
+[sources.vkmusic]
+enabled = false
+# accessToken = ""
+playlistLoadLimit = 6
+artistLoadLimit = 20
+
+# Bandcamp source (`*.bandcamp.com/{track,album}/...`, `bcsearch:`), direct MP3 streams.
+[sources.bandcamp]
+enabled = true
+allowSearch = true
+searchLimit = 10
+
+# Audiomack source (`audiomack.com`, `amksearch:`), requires OAuth 1.0a consumer credentials.
+[sources.audiomack]
+enabled = false
+# consumerKey = ""
+# consumerSecret = ""
+searchLimit = 20
+artistLimit = 100
+
+# Audius source (`audius.co`, `ausearch:`), public read API and direct CDN streams.
+[sources.audius]
+enabled = true
+allowSearch = true
+appName = "kairo"
+searchLimit = 20
+
+# Mixcloud source (`mixcloud.com`, `mcsearch:`), GraphQL/REST metadata and encrypted HLS/HTTP streams.
+[sources.mixcloud]
+enabled = true
+searchLimit = 10
+playlistLoadLimit = 6
+
+# Twitch live stream source (`twitch.tv/<channel>`), plays live audio/HLS.
+[sources.twitch]
+enabled = true
+
+# Bilibili source (`bilibili.com/video/BV...` or `av...`), audio-only DASH or muxed MP4.
+[sources.bilibili]
+enabled = true
+
+# TikTok source (`tiktok.com/@user/video/<id>`, `vm.tiktok.com`), public video audio extraction.
+[sources.tiktok]
+enabled = true
+
+# Instagram source (`instagram.com/{p,reel,reels}/<code>`), public media embed/GraphQL.
+[sources.instagram]
+enabled = true
+
+# Reddit source (`reddit.com/r/.../comments/...`, `redd.it/...`), direct audio or v.redd.it audio.
+[sources.reddit]
+enabled = true
+
+# Twitter/X source (`x.com/<user>/status/<id>`), public video audio extraction.
+[sources.twitter]
+enabled = true
+
+# Vimeo source (`vimeo.com/<id>`), public progressive MP4 or HLS audio streams.
+[sources.vimeo]
+enabled = true
+
+# Telegram source (`t.me/<channel>/<message>`), direct public media files.
+[sources.telegram]
+enabled = true
+
+# Outbound proxy for the generic HTTP source. A blank `proxyHost` disables it.
+# [kairo.httpConfig]
+# proxyHost = "localhost"
+# proxyPort = 3128
+# proxyUser = ""
+# proxyPassword = ""
+
+# Outbound IP rotation for source requests, matching the reference's route planner.
+# [kairo.ratelimit]
+# ipBlocks = ["192.0.2.0/24"]
+# excludedIps = []
+# strategy = "RotateOnBan" # RotateOnBan | LoadBalance | NanoSwitch | RotatingNanoSwitch
+# retryLimit = -1
+# searchTriggersFail = true
+
+[metrics.prometheus]
+enabled = false
+endpoint = "/metrics"
+
+[logging]
+# `debug`/`trace` apply to Kairo's own crates; third-party crates stay at `info` unless named
+# under `[logging.levels]`, so HTTP, TLS, codec and voice internals do not flood the console.
+level = "debug"
+color = true
+banner = true
+
+# [logging.levels] # reopen a target. Quote targets containing `::`.
+# songbird = "debug"
+# reqwest = "debug"
+
+[logging.request] # one line per HTTP request, shaped like the reference filter
+enabled = true
+includeClientInfo = false
+includeHeaders = false
+includeQueryString = true
+includePayload = true
+maxPayloadLength = 10000
+beforeRequest = false

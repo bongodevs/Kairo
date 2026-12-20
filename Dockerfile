@@ -1,4 +1,4 @@
-FROM rust:1.85-slim-bookworm AS chef
+FROM rust:1.99-slim-bookworm AS chef
 RUN cargo install cargo-chef --locked
 WORKDIR /build
 
@@ -25,8 +25,7 @@ WORKDIR /app
 COPY --from=builder --chown=nonroot:nonroot /build/target/release/kairo /app/kairo
 
 ENV KAIRO_CONFIG=/app/config.toml \
-    RUST_LOG=info \
-    MIMALLOC_ARENA_EAGER_COMMIT=0
+    RUST_LOG=info
 
 EXPOSE 2333
 ENTRYPOINT ["/app/kairo"]
@@ -35,11 +34,10 @@ ENTRYPOINT ["/app/kairo"]
 FROM gcr.io/distroless/cc-debian12:nonroot AS ci
 WORKDIR /app
 ARG TARGETARCH
-COPY bin/linux/${TARGETARCH}/kairo /app/kairo
+COPY --chown=nonroot:nonroot bin/linux/${TARGETARCH}/kairo /app/kairo
 
 ENV KAIRO_CONFIG=/app/config.toml \
-    RUST_LOG=info \
-    MIMALLOC_ARENA_EAGER_COMMIT=0
+    RUST_LOG=info
 
 EXPOSE 2333
 ENTRYPOINT ["/app/kairo"]

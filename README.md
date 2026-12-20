@@ -1,14 +1,18 @@
 # Kairo
 
-[![CI](https://img.shields.io/github/actions/workflow/status/bongodevs/Kairo/rust.yml?branch=main&label=CI&style=for-the-badge&logo=githubactions)](https://github.com/bongodevs/Kairo/actions/workflows/rust.yml)
-[![Latest tag](https://img.shields.io/github/v/tag/bongodevs/Kairo?sort=semver&style=for-the-badge&logo=git)](https://github.com/bongodevs/Kairo/releases)
 [![License](https://img.shields.io/github/license/bongodevs/Kairo?style=for-the-badge)](LICENSE)
 
-Kairo is a Rust-based audio node for Discord bots. It implements the Lavalink v4 REST and WebSocket protocol, so existing Lavalink-compatible clients can connect using the node’s address and password.
+> Lavalink v4 compatible Discord audio node written in pure Rust
 
-- Audio sources, filters, crossfade, lyrics, and optional Prometheus metrics
-- Docker image: `ghcr.io/bongodevs/kairo`
-- [Latest release binaries for Linux, macOS, and Windows](https://github.com/bongodevs/Kairo/releases/latest)
+<p align="center">
+  <img src="assets/logo.png" alt="Kairo" width="260" />
+</p>
+
+Kairo implements the Lavalink v4 REST and WebSocket protocol, so existing Lavalink-compatible clients can connect using the node's address and password.
+
+- Pure-Rust audio and voice path: `opus-rs` Opus, `rustls-rustcrypto` TLS, and `davey` Discord DAVE E2EE (zero C dependencies in the audio/voice pipeline)
+- Built-in sources, DSP filters (`volume`, `equalizer`, `karaoke`, `timescale`, `tremolo`, `vibrato`, `rotation`, `distortion`, `channelMix`, `lowPass`, `highPass`, `biquad`, `cutoffLowPass`, `echo`, `normalization`), crossfade/gapless playback, route planner, and Prometheus `/metrics`
+- Workspace crates: `kairo` ([`src/`](src)), [`crates/core`](crates/core), [`crates/filter`](crates/filter), [`crates/sources`](crates/sources), and our Songbird fork [`bongodevs/songbird`](https://github.com/bongodevs/songbird) at [`crates/songbird`](crates/songbird)
 
 ## Why this exists
 
@@ -18,80 +22,72 @@ We have a lot of respect for Lavalink and the people behind it. The protocol and
 
 Kairo isn't here to replace Lavalink. It's simply our own take on the problem, built because we wanted to learn, experiment, and make something of our own.
 
-## Run with Docker Compose
+## Sources
 
-This Compose setup uses the published GHCR image; it does not build Kairo from source.
+Enabled in [`config.toml`](config.toml) by default:
+
+- ✓ YouTube (`ytsearch:`, `ytmsearch:`) — resolved through [`kairo-yt-resolver`](https://github.com/bongodevs/kairo-yt-resolver) (`SABR`, `HLS`, `CDN`; set `[sources.youtube].resolverUrl` or `KAIRO_YT_RESOLVER_URL`)
+- ✓ Spotify (`spsearch:`, `sprec:`), Apple Music (`amsearch:`), Tidal (`tdsearch:`), Pandora (`pdsearch:`), Amazon Music (`azsearch:`) — metadata + mirror playback
+- ✓ Deezer (`dzsearch:`, `dzisrc:`) — plays via mirrors, or direct Blowfish with `masterDecryptionKey` and `arls` / `[sources.keysApi]`
+- ✓ JioSaavn (`jssearch:`), Gaana (`gnsearch:`), SoundCloud (`scsearch:`), Bandcamp (`bcsearch:`), Audius (`ausearch:`), Mixcloud (`mcsearch:`), Twitch
+- ✓ Bilibili, TikTok, Instagram, Reddit, Twitter/X, Vimeo, Telegram, HTTP
+
+Disabled until configured:
+
+- Audiomack (`amksearch:`) — `consumerKey` / `consumerSecret` ([audiomack.com/developers](https://www.audiomack.com/developers))
+- Qobuz (`qbsearch:`, `qbisrc:`) — `userToken` ([qobuz.com](https://www.qobuz.com))
+- Yandex Music (`ymsearch:`) — `token` ([music.yandex.ru](https://music.yandex.ru))
+- VK Music (`vksearch:`) — `accessToken` ([vk.com](https://vk.com))
+- Local files — set `local = true` in `[kairo.sources]`
+
+## Build from source
+
+`rust-toolchain.toml` pins the Rust components the checks need. Pull the [`crates/songbird`](https://github.com/bongodevs/songbird) submodule and build:
 
 ```sh
-git clone https://github.com/bongodevs/Kairo.git
-cd Kairo
-cp config.example.toml config.toml
+git submodule update --init --recursive
+cargo build --release
 ```
 
-Edit `config.toml` before starting the node. In particular, replace the sample password and enable the sources you want. Then run:
+The binary lands at `target/release/kairo`. Run the workspace checks with:
 
 ```sh
-docker compose pull && docker compose up -d
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
 
-Compose exposes port `2333`, mounts `config.toml` read-only, and sets the soft and hard `nofile` limits to `65536`. Keep this limit for a high-concurrency deployment. View container output with `docker compose logs -f`; optional file logging can use the mounted `./logs` directory.
-
-## Run the published image
-
-Download the example configuration, copy it, and update the password and source settings:
+## Run the node
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/bongodevs/Kairo/main/config.example.toml
-cp config.example.toml config.toml
+cp config.toml config.local.toml   # optional local overrides, ignored by git
+cargo run --release
 ```
 
-Then start the image, mounting your configuration file:
+If you enable YouTube, run [`kairo-yt-resolver`](https://github.com/bongodevs/kairo-yt-resolver) alongside Kairo (`resolverUrl = "http://127.0.0.1:8787"` by default).
+
+Kairo reads the config path from the first command-line argument, then `KAIRO_CONFIG`, then the first file that exists of `config.local.toml` and `config.toml`. Missing files fall back to the built-in defaults, so the node starts and logs that it is running unconfigured.
+
+Point your client at `http://<host>:2333` and use the password from `[kairo].password`. For a quick check:
 
 ```sh
-docker run -d --name kairo --restart unless-stopped \
-  --ulimit nofile=65536:65536 \
-  -p 2333:2333 \
-  -v /absolute/path/config.toml:/app/config.toml:ro \
-  ghcr.io/bongodevs/kairo:latest
-```
-
-## Connect a client
-
-Point your Lavalink-compatible client to `http://<host>:2333` and use the password from `lavalink.server.password`. For a quick check, request the node info endpoint:
-
-```sh
-curl -H 'Authorization: your-password' http://localhost:2333/v4/info
+curl -H 'Authorization: youshallnotpass' http://localhost:2333/v4/info
 ```
 
 ## Configuration
 
-[`config.example.toml`](config.example.toml) documents every setting. Kairo reads the config path from the first command-line argument, then `KAIRO_CONFIG`, then `config.toml`. The `PORT` environment variable overrides `server.port`.
-
-Most platform sources are disabled by default; the generic HTTP source is enabled. Spotify and other metadata-only sources need a playable provider configured under `sources.mirror.providers`. See the [source catalog and provider notes](https://github.com/bongodevs/sources#sources) for supported sources, limits, and credentials.
-
-The optional [yt-cipher](https://github.com/bongodevs/yt-cipher) service supports YouTube client paths that need signature resolution or PO tokens. [keys-api](https://github.com/bongodevs/keys-api) can provide shared credentials for supported sources. Both are configured in `config.toml` and are only needed for those integrations.
-
-## Build from source
-
-Building from source requires access to the private `bongodevs/lyrics`, `bongodevs/player`, and `bongodevs/sources` repositories referenced by `Cargo.toml`. Without access, Cargo cannot fetch those dependencies, so use the published Docker image or release binaries instead. If you have access and a stable Rust toolchain with native build tools installed:
-
-```sh
-cargo build --release --locked --bin kairo
-cargo test --locked
-```
-
-The Prometheus endpoint is disabled by default; when enabled, it is served at `/metrics` unless configured otherwise.
+[`config.toml`](config.toml) documents every setting: `[sources].mirrors` (`%ISRC%`, `%QUERY%`, plus optional `dzisrc:%ISRC%`), `[sources.keysApi]` (`KAIRO_KEYS_API_URL` / `KAIRO_KEYS_API_TOKEN`), `[crossfade]`, `[kairo.ratelimit]`, and `[metrics.prometheus]`. Keep secrets in `config.local.toml` (ignored by git, wins over `config.toml`) or environment variables.
 
 ## License
 
-Kairo is MIT licensed; see [LICENSE](LICENSE). The Lavalink protocol notice is in [NOTICES.md](NOTICES.md).
+Kairo is MIT licensed; see [LICENSE](LICENSE). Notice information is in [NOTICES.md](NOTICES.md).
 
 ## Star History
 
 <a href="https://www.star-history.com/?type=date&legend=top-left&repos=bongodevs%2FKairo">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=bongodevs/Kairo&type=date&theme=dark&legend=top-left" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=bongodevs/Kairo&type=date&legend=top-left" />
-    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=bongodevs/Kairo&type=date&theme=dark&legend=top-left" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=bongodevs%2FKairo&type=date&theme=dark&legend=top-left" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=bongodevs%2FKairo&type=date&theme=light&legend=top-left" />
+    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=bongodevs%2FKairo&type=date&theme=dark&legend=top-left" />
   </picture>
 </a>

@@ -1,101 +1,89 @@
 [package]
 name = "kairo"
-version = "4.8.12"
-edition = "2021"
-rust-version = "1.85"
-license = "MIT"
-description = "Standalone Discord audio sending node, written in Rust. Drop-in Lavalink v4 compatible."
+version.workspace = true
+edition.workspace = true
+
+[workspace]
+resolver = "2"
+members = [
+    "crates/core",
+    "crates/filter",
+    "crates/sources",
+]
+# The standalone submodule crate is excluded from the root workspace.
+exclude = ["crates/songbird"]
+
+[workspace.package]
+version = "4.9.0"
+edition = "2024"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.dependencies]
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+anyhow = "1"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["ws", "http2"] }
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+davey = "0.2"
+des = { version = "0.8", default-features = false }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+kairo-core = { path = "crates/core" }
+kairo-filter = { path = "crates/filter" }
+kairo-sources = { path = "crates/sources" }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+rustls-rustcrypto = "0.1.0-pre.0"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "stream", "json"] }
+regex = { version = "1", default-features = false, features = ["std", "perf"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+semver = "1"
+sha2 = "0.10"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+thiserror = "2"
+wsola = { version = "0.3", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "fs"] }
+toml = "0.9"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["chrono", "env-filter"] }
 
 [dependencies]
-bytes = "1"
-futures-util = "0.3"
-libc = "0.2"
-perf_monitor = "0.2.1"
-rand = "0.8"
-semver = "1"
-serde_json = "1"
-toml = "0.8"
-tower-service = "0.3"
-tracing = "0.1"
-tracing-appender = "0.2"
-http-body-util = "0.1"
+anyhow.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+futures-util.workspace = true
+getrandom = "0.3"
+kairo-core.workspace = true
+kairo-filter.workspace = true
+kairo-sources.workspace = true
+songbird = { path = "crates/songbird", default-features = false, features = ["driver", "rustls", "tungstenite", "all-codecs"] }
+reqwest.workspace = true
+semver.workspace = true
+sha2.workspace = true
+rustls.workspace = true
+rustls-rustcrypto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sysinfo.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 
-[dependencies.lyrics]
-version = "0.2.11"
-git = "https://github.com/bongodevs/lyrics"
-tag = "v0.2.11"
-
-[dependencies.player]
-version = "0.1.15"
-git = "https://github.com/bongodevs/player"
-tag = "v0.1.15"
-
-[dependencies.sources]
-version = "0.1.36"
-git = "https://github.com/bongodevs/sources"
-tag = "v0.1.36"
-
-[dependencies.voice]
-version = "0.1.14"
-git = "https://github.com/bongodevs/voice"
-tag = "v0.1.14"
-
-[dependencies.reqwest]
-version = "0.12"
-default-features = false
-features = ["rustls-tls", "json"]
-
-[dependencies.mimalloc]
-version = "0.1.48"
-features = ["v3"]
-
-[dependencies.tokio]
-version = "1.53"
-features = ["tracing", "macros", "signal", "rt-multi-thread"]
-
-[dependencies.axum]
-version = "0.8"
-default-features = true
-features = ["ws", "http2"]
-
-[dependencies.chrono]
-version = "0.4"
-default-features = false
-features = ["clock"]
-
-[dependencies.hyper]
-version = "1"
-features = ["server", "http1", "http2"]
-
-[dependencies.hyper-util]
-version = "0.1"
-features = ["server-auto", "tokio"]
-
-[dependencies.libmimalloc-sys]
-version = "=0.1.44"
-features = ["extended"]
-
-[dependencies.rustls]
-version = "0.23"
-default-features = false
-features = ["ring"]
-
-[dependencies.serde]
-version = "1"
-features = ["derive"]
-
-[dependencies.tracing-subscriber]
-version = "0.3"
-features = ["env-filter", "json", "chrono"]
-
-[dev-dependencies]
-tokio = { version = "1.53", features = ["test-util"] }
-tower = { version = "0.5", features = ["util"] }
+[lints]
+workspace = true
 
 [profile.release]
 opt-level = 3
-lto = "thin"
+lto = "fat"
 codegen-units = 1
-strip = "symbols"
-panic = "unwind"
-overflow-checks = false
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.kairo-filter]
+opt-level = 3

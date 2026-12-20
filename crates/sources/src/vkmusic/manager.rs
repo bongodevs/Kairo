@@ -1,0 +1,223 @@
+use async_trait::async_trait;
+use kairo_core::ExceptionSeverity;
+use kairo_core::track::Track;
+use serde::Deserialize;
+use serde_json::Value;
+use songbird::input::Input;
+
+use super::model::{self, SOURCE};
+use super::router::{self, RouteKind};
+use crate::common::{
+    clean_opt, encode_uri_component, load_error, parse_tracks, playlist_with_meta,
+};
+use crate::config::SourcesConfig;
+use crate::source::{AudioSource, LoadOutcome, SourceContext};
+
+const API_BASE: &str = "https://api.vk.com/method/";
+const API_VERSION: &str = "5.199";
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct VkOptions {
+    #[serde(alias = "userToken")]
+    access_token: Option<String>,
+}
+
+pub struct VkMusicSource {
+    client: reqwest::Client,
+    token: String,
+    playlist_load_limit: usize,
+    artist_load_limit: usize,
+}
+
+pub(crate) fn build(cfg: &SourcesConfig, ctx: &SourceContext) -> Option<VkMusicSource> {
+    let (common, opts) = cfg.provider::<VkOptions>(SOURCE)?;
+    let Some(token) = clean_opt(opts.access_token) else {
+        tracing::info!("vkmusic skipped: missing accessToken");
+        return None;
+    };
+    tracing::info!("vkmusic source ready");
+    Some(VkMusicSource {
+        client: ctx.http().clone(),
+        token,
+        playlist_load_limit: common.playlist_load_limit.max(1),
+        artist_load_limit: common.artist_load_limit.max(1),
+    })
+}
+
+impl VkMusicSource {
+    async fn api_get(&self, method: &str, params: &str) -> Result<Value, String> {
+        let url = format!("{API_BASE}{method}?v={API_VERSION}{params}&access_token={}", self.token);
+        let res = self
+            .client
+            .get(&url)
+            .header("Content-Type", "application/json")
+            .send()
+            .await
+            .map_err(|e| format!("VK Music request failed: {e}"))?;
+        if !res.status().is_success() {
+            return Err(format!("VK Music API returned HTTP {}", res.status()));
+        }
+        let val: Value = res.json().await.map_err(|e| format!("invalid VK Music JSON: {e}"))?;
+        if let Some(msg) = val.pointer("/error/error_msg").and_then(Value::as_str) {
+            return Err(format!("VK Music API error: {msg}"));
+        }
+        Ok(val)
+    }
+
+    async fn search(&self, query: &str) -> Result<LoadOutcome, String> {
+        let val = self
+            .api_get("audio.search", &format!("&q={}&sort=2", encode_uri_component(query)))
+            .await?;
+        let tracks = parse_tracks(val.pointer("/response/items"), model::parse_track);
+        Ok(if tracks.is_empty() { LoadOutcome::Empty } else { LoadOutcome::Search(tracks) })
+    }
+
+    async fn track(&self, id: &str) -> Result<LoadOutcome, String> {
+        let val = self.api_get("audio.getById", &format!("&audios={id}")).await?;
+        let Some(first) = val.pointer("/response/0") else {
+            return Ok(LoadOutcome::Empty);
+        };
+        Ok(model::parse_track(first).map_or(LoadOutcome::Empty, LoadOutcome::Track))
+    }
+
+    async fn playlist(
+        &self,
+        owner: &str,
+        id: &str,
+        access_key: Option<&str>,
+    ) -> Result<LoadOutcome, String> {
+        let key_param = access_key
+            .filter(|k| !k.is_empty())
+            .map_or_else(String::new, |k| format!("&access_key={k}"));
+        let count = self.playlist_load_limit.saturating_mul(50);
+        let items_res = self
+            .api_get(
+                "audio.get",
+                &format!("&owner_id={owner}{key_param}&album_id={id}&count={count}"),
+            )
+            .await?;
+        let tracks = parse_tracks(items_res.pointer("/response/items"), model::parse_track);
+        if tracks.is_empty() {
+            return Ok(LoadOutcome::Empty);
+        }
+        let meta_res = self
+            .api_get(
+                "audio.getPlaylistById",
+                &format!("&owner_id={owner}{key_param}&playlist_id={id}"),
+            )
+            .await?;
+        let info = meta_res.get("response").unwrap_or(&Value::Null);
+        let title = info.get("title").and_then(Value::as_str).unwrap_or("VK Playlist").to_owned();
+        let kind_str =
+            if info.get("type").and_then(Value::as_u64) == Some(1) { "album" } else { "playlist" };
+        let artwork = info
+            .pointer("/photo/photo_600")
+            .or_else(|| info.pointer("/thumbs/0/photo_600"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let author = info
+            .get("main_artists")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|a| a.get("name").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .filter(|s| !s.is_empty());
+        let suffix = access_key.map_or_else(String::new, |k| format!("_{k}"));
+        let url = format!("https://vk.com/music/{kind_str}/{owner}_{id}{suffix}");
+        let total = u64::try_from(tracks.len()).ok();
+        Ok(LoadOutcome::Playlist(playlist_with_meta(
+            kind_str, title, tracks, url, artwork, author, total,
+        )))
+    }
+
+    async fn artist(&self, id: &str) -> Result<LoadOutcome, String> {
+        let count = self.artist_load_limit.saturating_mul(20);
+        let items_res = self
+            .api_get("audio.getAudiosByArtist", &format!("&artist_id={id}&count={count}"))
+            .await?;
+        let tracks = parse_tracks(items_res.pointer("/response/items"), model::parse_track);
+        if tracks.is_empty() {
+            return Ok(LoadOutcome::Empty);
+        }
+        let info_res = self.api_get("audio.getArtistById", &format!("&artist_id={id}")).await?;
+        let info = info_res.get("response").unwrap_or(&Value::Null);
+        let name = info.get("name").and_then(Value::as_str).unwrap_or("Artist").to_owned();
+        let domain = info.get("domain").and_then(Value::as_str).unwrap_or(id);
+        let total = u64::try_from(tracks.len()).ok();
+        Ok(LoadOutcome::Playlist(playlist_with_meta(
+            "artist",
+            format!("{name}'s Top Tracks"),
+            tracks,
+            format!("https://vk.com/artist/{domain}"),
+            None,
+            Some(name),
+            total,
+        )))
+    }
+
+    async fn recommendations(&self, id: &str) -> Result<LoadOutcome, String> {
+        let val = self
+            .api_get("audio.getRecommendations", &format!("&target_audio={id}&count=50"))
+            .await?;
+        let tracks = parse_tracks(val.pointer("/response/items"), model::parse_track);
+        if tracks.is_empty() {
+            return Ok(LoadOutcome::Empty);
+        }
+        let total = u64::try_from(tracks.len()).ok();
+        Ok(LoadOutcome::Playlist(playlist_with_meta(
+            "recommendations",
+            String::from("VK Music Recommendations"),
+            tracks,
+            format!("https://vk.com/audio{id}"),
+            None,
+            None,
+            total,
+        )))
+    }
+
+    async fn resolve(&self, identifier: &str) -> LoadOutcome {
+        let Some(route) = router::route(identifier) else {
+            return LoadOutcome::Empty;
+        };
+        let res = match route {
+            RouteKind::Search(q) => self.search(&q).await,
+            RouteKind::Recommendations(id) => self.recommendations(&id).await,
+            RouteKind::Track(id) => self.track(&id).await,
+            RouteKind::Playlist { owner, id, access_key } => {
+                self.playlist(&owner, &id, access_key.as_deref()).await
+            }
+            RouteKind::Artist(id) => self.artist(&id).await,
+        };
+        res.unwrap_or_else(|msg| load_error(msg, ExceptionSeverity::Suspicious))
+    }
+}
+
+#[async_trait]
+impl AudioSource for VkMusicSource {
+    fn name(&self) -> &'static str {
+        SOURCE
+    }
+
+    fn can_handle(&self, identifier: &str) -> bool {
+        router::matches(identifier)
+    }
+
+    async fn load(&self, identifier: &str, _ctx: &SourceContext) -> LoadOutcome {
+        self.resolve(identifier).await
+    }
+
+    async fn open(&self, track: &Track, ctx: &SourceContext) -> Result<Input, String> {
+        let info = track.info().ok_or_else(|| String::from("unresolved VK track"))?;
+        let val = self.api_get("audio.getById", &format!("&audios={}", info.identifier)).await?;
+        let url = val
+            .pointer("/response/0/url")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| String::from("VK track missing playable URL"))?;
+        Ok(ctx.http_input(url))
+    }
+}
