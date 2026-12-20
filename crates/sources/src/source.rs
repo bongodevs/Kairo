@@ -6,6 +6,7 @@ use kairo_core::ExceptionSeverity;
 use kairo_core::track::{Playlist, Track};
 use songbird::input::{File as SongbirdFile, HlsRequest, HttpClient, HttpRequest, Input};
 
+use crate::hls::VodHlsInput;
 use crate::probe::probe_input;
 
 #[derive(Debug)]
@@ -84,6 +85,25 @@ impl SourceContext {
     {
         let req = HttpRequest::with_client_headers(&self.sb_http, url.to_owned(), headers);
         HlsRequest::new_with_headers(req.client, req.request, req.headers).into()
+    }
+
+    #[must_use]
+    pub fn vod_hls_input(&self, url: &str) -> Input {
+        self.vod_hls_input_with_headers(url, std::iter::empty::<(&str, &str)>())
+    }
+
+    #[must_use]
+    pub fn vod_hls_input_with_headers<I, K, V>(&self, url: &str, headers: I) -> Input
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: AsRef<str>,
+        V: AsRef<str>,
+    {
+        let hdrs = headers
+            .into_iter()
+            .map(|(k, v)| (k.as_ref().to_owned(), v.as_ref().to_owned()))
+            .collect();
+        VodHlsInput::new(self.http.clone(), url.to_owned(), hdrs).into()
     }
 
     pub async fn probe_http(&self, url: &str, source_name: &str) -> LoadOutcome {

@@ -1,8 +1,5 @@
 use std::fmt::Write as _;
 
-use aes::Aes128;
-use aes::cipher::generic_array::GenericArray;
-use aes::cipher::{BlockDecrypt, KeyInit};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use kairo_core::track::{Track, TrackBuilder, TrackInfo, UNKNOWN_AUTHOR};
@@ -10,6 +7,7 @@ use kairo_core::{Millis, SourceReference};
 use serde_json::{Map, Value};
 
 use crate::common::id_str;
+use crate::hls::aes128_cbc_decrypt_in_place;
 
 pub(crate) const SOURCE: &str = "gaana";
 pub(crate) const MAX_TRACKS: usize = 1_000;
@@ -20,19 +18,6 @@ pub(crate) const STREAM_API: &str = "https://gaana.com/api/stream-url";
 pub(crate) const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 
 const HLS_BASE_URL: &str = "https://vodhlsgaana-ebw.akamaized.net/";
-
-pub(crate) fn aes128_cbc_decrypt_in_place(key: &[u8; 16], iv: &[u8; 16], buf: &mut [u8]) {
-    let cipher = Aes128::new(GenericArray::from_slice(key));
-    let mut prev = *iv;
-    for block in buf.as_chunks_mut::<16>().0 {
-        let next_prev = *block;
-        cipher.decrypt_block(GenericArray::from_mut_slice(block));
-        for (plain, iv_byte) in block.iter_mut().zip(prev.iter()) {
-            *plain ^= *iv_byte;
-        }
-        prev = next_prev;
-    }
-}
 
 pub(crate) fn decrypt_stream_path(
     encrypted: &str,
