@@ -1,4 +1,4 @@
 [submodule "crates/songbird"]
 	path = crates/songbird
-	url = https://github.com/appujet/songbird
+	url = https://github.com/bongodevs/songbird
 	branch = feat/opus-rs-filters
