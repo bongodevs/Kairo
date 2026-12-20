@@ -27,8 +27,14 @@ pub struct SourceContext {
 impl SourceContext {
     pub(crate) fn new(timeout: Duration) -> Self {
         let _ = rustls_rustcrypto::provider().install_default();
+        let connect_timeout = timeout.max(Duration::from_secs(10));
+        let read_timeout = timeout.max(Duration::from_secs(20));
         Self {
-            http: reqwest::Client::builder().timeout(timeout).build().unwrap_or_default(),
+            http: reqwest::Client::builder()
+                .connect_timeout(connect_timeout)
+                .read_timeout(read_timeout)
+                .build()
+                .unwrap_or_default(),
             sb_http: HttpClient::with_timeout(timeout).unwrap_or_default(),
             timeout,
         }
