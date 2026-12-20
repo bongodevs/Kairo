@@ -318,6 +318,8 @@ pub enum ConfigError {
     Read { path: PathBuf, source: io::Error },
     #[error("failed to parse config {path}: {source}")]
     Parse { path: PathBuf, source: toml::de::Error },
+    #[error("invalid environment override {name}={value}: {reason}")]
+    Env { name: &'static str, value: String, reason: String },
     #[error(transparent)]
     Validation(#[from] ConfigValidationError),
 }
@@ -331,10 +333,37 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let raw = fs::read_to_string(path)
             .map_err(|source| ConfigError::Read { path: path.to_path_buf(), source })?;
-        let config: Self = toml::from_str(&raw)
+        let mut config: Self = toml::from_str(&raw)
             .map_err(|source| ConfigError::Parse { path: path.to_path_buf(), source })?;
+        config.apply_env()?;
         config.validate()?;
         Ok(config)
+    }
+
+    pub fn apply_env(&mut self) -> Result<(), ConfigError> {
+        if let Ok(raw) = std::env::var("KAIRO_PORT") {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                self.server.port = trimmed.parse::<u16>().map_err(|err| ConfigError::Env {
+                    name: "KAIRO_PORT",
+                    value: raw,
+                    reason: err.to_string(),
+                })?;
+            }
+        }
+        if let Ok(raw) = std::env::var("KAIRO_ADDRESS") {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                self.server.address = trimmed.to_owned();
+            }
+        }
+        if let Ok(raw) = std::env::var("KAIRO_PASSWORD") {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                self.kairo.password = Some(trimmed.to_owned());
+            }
+        }
+        Ok(())
     }
 
     pub fn validate(&self) -> Result<(), ConfigValidationError> {

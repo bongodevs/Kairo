@@ -4,9 +4,10 @@ services:
     container_name: kairo
     restart: unless-stopped
     ports:
-      - "${KAIRO_PORT:-2333}:2333"
+      - "${KAIRO_PORT:-2333}:${KAIRO_PORT:-2333}"
     environment:
       KAIRO_CONFIG: /app/config.toml
+      KAIRO_PORT: ${KAIRO_PORT:-2333}
       RUST_LOG: ${RUST_LOG:-info}
     ulimits:
       nofile:

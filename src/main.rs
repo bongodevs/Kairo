@@ -52,7 +52,9 @@ fn load_config(path: &Path) -> anyhow::Result<(Config, bool)> {
     match Config::load(path) {
         Ok(config) => Ok((config, false)),
         Err(ConfigError::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
-            Ok((Config::defaults(), true))
+            let mut config = Config::defaults();
+            config.apply_env().context("apply environment config overrides")?;
+            Ok((config, true))
         }
         Err(err) => Err(err).with_context(|| format!("load config {}", path.display())),
     }
