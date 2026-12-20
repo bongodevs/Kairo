@@ -2006,6 +2006,7 @@ dependencies = [
  "rustls-rustcrypto",
  "serde",
  "serde_json",
+ "sha1",
  "sha2 0.10.9",
  "songbird",
  "thiserror 2.0.21",

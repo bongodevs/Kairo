@@ -19,6 +19,7 @@ pub(crate) struct TrackSpec {
     pub meta: ExtendedMeta,
 }
 
+#[derive(Default)]
 pub(crate) struct ExtendedMeta {
     pub album_name: Option<String>,
     pub album_url: Option<String>,
@@ -55,6 +56,30 @@ pub(crate) fn build_track(spec: TrackSpec) -> Track {
     TrackBuilder::new(SourceReference::with_title(spec.id, spec.title), info)
         .plugin_info(plugin_info)
         .build()
+}
+
+#[must_use]
+pub(crate) fn build_live_track(
+    id: String,
+    title: String,
+    author: String,
+    uri: Option<String>,
+    source_name: &'static str,
+    artwork_url: Option<String>,
+) -> Track {
+    let info = TrackInfo {
+        identifier: id.clone(),
+        is_seekable: false,
+        author,
+        length: None,
+        is_stream: true,
+        title: title.clone(),
+        uri,
+        source_name: source_name.to_owned(),
+        artwork_url,
+        isrc: None,
+    };
+    TrackBuilder::new(SourceReference::with_title(id, title), info).build()
 }
 
 #[must_use]

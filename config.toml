@@ -162,6 +162,37 @@ enabled = false
 playlistLoadLimit = 6
 artistLoadLimit = 20
 
+# Bandcamp source (`*.bandcamp.com/{track,album}/...`, `bcsearch:`), direct MP3 streams.
+[sources.bandcamp]
+enabled = true
+allowSearch = true
+searchLimit = 10
+
+# Audiomack source (`audiomack.com`, `amksearch:`), requires OAuth 1.0a consumer credentials.
+[sources.audiomack]
+enabled = false
+# consumerKey = ""
+# consumerSecret = ""
+searchLimit = 20
+artistLimit = 100
+
+# Audius source (`audius.co`, `ausearch:`), public read API and direct CDN streams.
+[sources.audius]
+enabled = true
+allowSearch = true
+appName = "kairo"
+searchLimit = 20
+
+# Mixcloud source (`mixcloud.com`, `mcsearch:`), GraphQL/REST metadata and encrypted HLS/HTTP streams.
+[sources.mixcloud]
+enabled = true
+searchLimit = 10
+playlistLoadLimit = 6
+
+# Twitch live stream source (`twitch.tv/<channel>`), plays live audio/HLS.
+[sources.twitch]
+enabled = true
+
 # Outbound proxy for the generic HTTP source. A blank `proxyHost` disables it.
 # [kairo.httpConfig]
 # proxyHost = "localhost"

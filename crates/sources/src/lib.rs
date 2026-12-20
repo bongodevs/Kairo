@@ -2,15 +2,20 @@
 
 pub mod amazonmusic;
 pub mod applemusic;
+pub mod audiomack;
+pub mod audius;
+pub mod bandcamp;
 pub mod config;
 pub mod deezer;
 pub mod gaana;
 pub mod jiosaavn;
+pub mod mixcloud;
 pub mod pandora;
 pub mod qobuz;
 pub mod soundcloud;
 pub mod spotify;
 pub mod tidal;
+pub mod twitch;
 pub mod vkmusic;
 pub mod yandexmusic;
 pub mod youtube;
@@ -77,6 +82,11 @@ impl SourceRegistry {
         self.mount("qobuz", enabled, |ctx| Ok(qobuz::build(cfg, ctx)))?;
         self.mount("yandexmusic", enabled, |ctx| Ok(yandexmusic::build(cfg, ctx)))?;
         self.mount("vkmusic", enabled, |ctx| Ok(vkmusic::build(cfg, ctx)))?;
+        self.mount("bandcamp", enabled, |ctx| Ok(bandcamp::build(cfg, ctx)))?;
+        self.mount("audiomack", enabled, |ctx| Ok(audiomack::build(cfg, ctx)))?;
+        self.mount("audius", enabled, |ctx| Ok(audius::build(cfg, ctx)))?;
+        self.mount("mixcloud", enabled, |ctx| Ok(mixcloud::build(cfg, ctx)))?;
+        self.mount("twitch", enabled, |ctx| Ok(twitch::build(cfg, ctx)))?;
         self.mount("gaana", enabled, |ctx| gaana::build(cfg, ctx))?;
         self.mount("local", enabled, |_| Ok(Some(local::LocalSource)))?;
         self.mount("http", enabled, |_| Ok(Some(http::HttpSource)))?;
