@@ -360,8 +360,9 @@ async fn resolve_media_segments(
     let body = fetch_text(client, playlist_url, headers).await?;
     let base = Url::parse(playlist_url).map_err(|e| format!("invalid HLS URL: {e}"))?;
 
-    if body.contains("#EXT-X-STREAM-INF") {
-        let variant_rel = best_variant_uri(&body)
+    if body.contains("#EXT-X-STREAM-INF") || body.contains("#EXT-X-MEDIA:") {
+        let variant_rel = best_audio_uri(&body)
+            .or_else(|| best_variant_uri(&body))
             .ok_or_else(|| String::from("HLS master playlist missing variant URL"))?;
         let variant_url =
             base.join(variant_rel).map_err(|e| format!("invalid HLS variant URL: {e}"))?;
@@ -370,6 +371,27 @@ async fn resolve_media_segments(
     }
 
     parse_media_playlist(&base, &body)
+}
+
+fn best_audio_uri(master: &str) -> Option<&str> {
+    let mut fallback = None;
+    for raw in master.lines() {
+        let line = raw.trim();
+        let Some(attrs) = line.strip_prefix("#EXT-X-MEDIA:") else {
+            continue;
+        };
+        if !attrs.contains("TYPE=AUDIO") {
+            continue;
+        }
+        let Some(uri) = extract_quoted_attr(attrs, "URI") else {
+            continue;
+        };
+        if attrs.contains("DEFAULT=YES") {
+            return Some(uri);
+        }
+        fallback.get_or_insert(uri);
+    }
+    fallback
 }
 
 fn best_variant_uri(master: &str) -> Option<&str> {

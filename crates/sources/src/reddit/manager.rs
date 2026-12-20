@@ -127,7 +127,7 @@ impl AudioSource for RedditSource {
                     return Ok(ctx.http_input(&audio_url));
                 }
                 if let Some(hls) = hls_url {
-                    return Ok(ctx.hls_input(&hls));
+                    return Ok(ctx.vod_hls_input_with_headers(&hls, [("User-Agent", USER_AGENT)]));
                 }
                 Ok(ctx.http_input(&fallback_url))
             }
