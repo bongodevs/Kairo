@@ -85,6 +85,83 @@ playlistLoadLimit = 50
 albumLoadLimit = 50
 artistLoadLimit = 20
 
+# Apple Music metadata source (`music.apple.com`, `amsearch:`, `amprev:`), plays via mirrors.
+[sources.applemusic]
+enabled = true
+# mediaApiToken = ""
+countryCode = "US"
+playlistLoadLimit = 6
+albumLoadLimit = 6
+
+# Deezer source (`deezer.com`, `dzsearch:`, `dzisrc:`, `dzrec:`, `dzprev:`), direct Blowfish or mirror fallback.
+[sources.deezer]
+enabled = true
+# masterDecryptionKey = ""
+# arls = []
+formats = ["MP3_128", "MP3_64"]
+mirrorFallback = true
+
+# Optional shared keys-api pool for Deezer ARL rotation (`KAIRO_KEYS_API_URL` / `KAIRO_KEYS_API_TOKEN` env fallback).
+# [sources.keysApi]
+# enabled = false
+# url = "https://keys.example.com"
+# token = ""
+# rotationThreshold = 1
+# timeoutSeconds = 10
+# [sources.keysApi.providers]
+# deezer = "deezer"
+
+# Tidal metadata source (`tidal.com`, `tdsearch:`, `tdrec:`), plays via mirrors.
+[sources.tidal]
+enabled = true
+# token = ""
+countryCode = "US"
+playlistLoadLimit = 50
+albumLoadLimit = 50
+artistLoadLimit = 20
+
+# Pandora metadata source (`pandora.com`, `pdsearch:`, `pdrec:`), plays via mirrors.
+[sources.pandora]
+enabled = true
+searchLimit = 10
+# csrfToken = ""
+
+# Amazon Music metadata source (`music.amazon.*`, `azsearch:`), plays via mirrors.
+[sources.amazonmusic]
+enabled = true
+
+# SoundCloud source (`soundcloud.com`, `scsearch:`), HLS/MP3 direct playback.
+[sources.soundcloud]
+enabled = true
+allowSearch = true
+# clientId = ""
+filterOutPreviewTracks = false
+
+# Qobuz source (`qobuz.com`, `qbsearch:`, `qbisrc:`, `qbrec:`), requires `userToken`.
+[sources.qobuz]
+enabled = false
+# userToken = ""
+# appId = ""
+# appSecret = ""
+albumLoadLimit = 500
+playlistLoadLimit = 1000
+artistLoadLimit = 10
+
+# Yandex Music source (`music.yandex.*`, `ymsearch:`, `ymrec:`), requires `token`.
+[sources.yandexmusic]
+enabled = false
+# token = ""
+playlistLoadLimit = 6
+albumLoadLimit = 6
+artistLoadLimit = 20
+
+# VK Music source (`vk.com/audio...`, `vksearch:`, `vkrec:`), requires `accessToken`.
+[sources.vkmusic]
+enabled = false
+# accessToken = ""
+playlistLoadLimit = 6
+artistLoadLimit = 20
+
 # Outbound proxy for the generic HTTP source. A blank `proxyHost` disables it.
 # [kairo.httpConfig]
 # proxyHost = "localhost"

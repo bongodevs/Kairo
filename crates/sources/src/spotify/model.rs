@@ -1,6 +1,7 @@
-use kairo_core::track::{Playlist, Track, TrackBuilder, TrackInfo, UNKNOWN_AUTHOR, UNKNOWN_TITLE};
-use kairo_core::{Millis, SourceReference};
-use serde_json::{Map, Value, json};
+use kairo_core::track::{Track, UNKNOWN_AUTHOR, UNKNOWN_TITLE};
+use serde_json::{Value, json};
+
+use crate::common::{ExtendedMeta, TrackSpec, build_track};
 
 pub(crate) const SOURCE: &str = "spotify";
 pub(crate) const MAX_TRACKS: usize = 1_000;
@@ -133,52 +134,24 @@ pub(crate) fn parse_track(
         .map(str::to_owned);
 
     let uri = Some(format!("https://open.spotify.com/track/{id}"));
-    let info = TrackInfo {
-        identifier: id.clone(),
-        is_seekable: true,
+    Some(build_track(TrackSpec {
+        id,
+        title,
         author,
-        length: Some(Millis::new(if preview { PREVIEW_LENGTH_MS } else { length_ms })),
-        is_stream: false,
-        title: title.clone(),
-        uri: uri.clone(),
-        source_name: String::from(SOURCE),
+        length_ms: if preview { PREVIEW_LENGTH_MS } else { length_ms },
+        uri,
+        source_name: SOURCE,
         artwork_url,
         isrc,
-    };
-
-    let mut plugin_info = Map::new();
-    insert_opt(&mut plugin_info, "albumName", album_name);
-    insert_opt(&mut plugin_info, "albumUrl", album_url);
-    insert_opt(&mut plugin_info, "artistUrl", artist_url);
-    insert_opt(&mut plugin_info, "artistArtworkUrl", artist_artwork_url);
-    insert_opt(&mut plugin_info, "previewUrl", preview_url);
-    plugin_info.insert(String::from("isPreview"), Value::Bool(preview));
-    plugin_info.insert(String::from("isLocal"), Value::Bool(false));
-
-    Some(
-        TrackBuilder::new(SourceReference::with_title(id, title), info)
-            .plugin_info(plugin_info)
-            .build(),
-    )
-}
-
-pub(crate) fn playlist_with_meta(
-    name: String,
-    tracks: Vec<Track>,
-    url: String,
-    artwork_url: Option<String>,
-    author: Option<String>,
-    total_tracks: Option<u64>,
-) -> Playlist {
-    let mut plugin_info = Map::new();
-    plugin_info.insert(String::from("type"), Value::String(String::from("playlist")));
-    plugin_info.insert(String::from("url"), Value::String(url));
-    insert_opt(&mut plugin_info, "artworkUrl", artwork_url);
-    insert_opt(&mut plugin_info, "author", author);
-    if let Some(total) = total_tracks {
-        plugin_info.insert(String::from("totalTracks"), Value::from(total));
-    }
-    Playlist::new(name, tracks).with_plugin_info(plugin_info)
+        meta: ExtendedMeta {
+            album_name,
+            album_url,
+            artist_url,
+            artist_artwork_url,
+            preview_url,
+            is_preview: preview,
+        },
+    }))
 }
 
 pub(crate) fn best_image(sources: Option<&Value>) -> Option<String> {
@@ -245,8 +218,4 @@ pub(crate) fn set_track_isrc(track: &mut Track, isrc: String) {
     info.isrc = Some(isrc);
     let data = track.source_data().clone();
     track.resolve(info, data);
-}
-
-fn insert_opt(map: &mut Map<String, Value>, key: &str, value: Option<String>) {
-    map.insert(key.to_owned(), value.map_or(Value::Null, Value::String));
 }

@@ -11,6 +11,8 @@ use kairo_core::{Millis, SourceReference};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::common::insert_opt;
+
 pub(crate) const SOURCE: &str = "jiosaavn";
 pub(crate) const MAX_TRACKS: usize = 1_000;
 const MAX_TEXT_BYTES: usize = 8 * 1024;
@@ -364,13 +366,13 @@ struct Extras {
 impl Extras {
     fn into_map(self, save_uri: Option<String>) -> Map<String, Value> {
         let mut info = Map::new();
-        insert_optional(&mut info, "save_uri", save_uri);
-        insert_optional(&mut info, "albumUrl", self.album_url);
-        insert_optional(&mut info, "albumName", self.album_name);
-        insert_optional(&mut info, "previewUrl", self.preview_url);
+        insert_opt(&mut info, "save_uri", save_uri);
+        insert_opt(&mut info, "albumUrl", self.album_url);
+        insert_opt(&mut info, "albumName", self.album_name);
+        insert_opt(&mut info, "previewUrl", self.preview_url);
         info.insert(String::from("isPreview"), Value::Bool(self.is_preview));
-        insert_optional(&mut info, "artistUrl", self.artist_url);
-        insert_optional(&mut info, "artistArtworkUrl", self.artist_artwork_url);
+        insert_opt(&mut info, "artistUrl", self.artist_url);
+        insert_opt(&mut info, "artistArtworkUrl", self.artist_artwork_url);
         info.insert(String::from("isLocal"), Value::Bool(false));
         info
     }
@@ -414,8 +416,4 @@ fn extras(value: &ApiTrack, metadata_shape: bool, preview: bool) -> Result<Extra
         )?,
         is_preview: preview,
     })
-}
-
-fn insert_optional(info: &mut Map<String, Value>, name: &str, value: Option<String>) {
-    info.insert(name.to_owned(), value.map_or(Value::Null, Value::String));
 }

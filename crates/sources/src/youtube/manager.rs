@@ -13,6 +13,7 @@ use super::model::{
     to_track,
 };
 use super::router;
+use crate::common::{clean_opt, load_error};
 use crate::config::{SourceConfigError, SourcesConfig};
 use crate::source::{AudioSource, LoadOutcome, SourceContext};
 
@@ -59,19 +60,15 @@ pub(crate) fn build(
         return Ok(None);
     };
 
-    let raw_url = opts
-        .resolver_url
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| std::env::var("KAIRO_YT_RESOLVER_URL").ok().filter(|s| !s.trim().is_empty()))
+    let raw_url = clean_opt(opts.resolver_url)
+        .or_else(|| clean_opt(std::env::var("KAIRO_YT_RESOLVER_URL").ok()))
         .unwrap_or_else(|| String::from(DEFAULT_RESOLVER_URL));
 
     let resolver_base = Url::parse(raw_url.trim())
         .map_err(|_| SourceConfigError::new(model::SOURCE, "resolverUrl is not a valid URL"))?;
 
-    let api_token = opts
-        .api_token
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| std::env::var("KAIRO_YT_RESOLVER_TOKEN").ok().filter(|s| !s.trim().is_empty()));
+    let api_token = clean_opt(opts.api_token)
+        .or_else(|| clean_opt(std::env::var("KAIRO_YT_RESOLVER_TOKEN").ok()));
 
     let playlist_limit = common.playlist_load_limit.max(1).saturating_mul(100).min(1000);
     let request_timeout = Duration::from_millis(opts.timeout_ms.max(1_000));
@@ -274,8 +271,4 @@ fn extract_error_message(status: reqwest::StatusCode, body: &str) -> String {
         return format!("YouTube resolver HTTP {status}: {msg}");
     }
     format!("YouTube resolver returned HTTP {status}")
-}
-
-fn load_error(message: String, severity: ExceptionSeverity) -> LoadOutcome {
-    LoadOutcome::Error { cause: message.clone(), message, severity }
 }

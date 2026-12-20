@@ -55,6 +55,11 @@ impl SourceContext {
     }
 
     #[must_use]
+    pub fn hls_input(&self, url: &str) -> Input {
+        self.hls_input_with_headers(url, std::iter::empty::<(&str, &str)>())
+    }
+
+    #[must_use]
     pub fn http_input_with_headers<I, K, V>(&self, url: &str, headers: I) -> Input
     where
         I: IntoIterator<Item = (K, V)>,
@@ -92,6 +97,11 @@ pub trait AudioSource: Send + Sync {
 
     /// Mirror query templates when this source delegates playback to playable backends.
     fn mirror_providers(&self) -> Option<&[String]> {
+        None
+    }
+
+    /// Optional fallback mirror templates tried if direct [`Self::open`] fails.
+    fn fallback_mirrors(&self) -> Option<&[String]> {
         None
     }
 

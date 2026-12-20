@@ -11,6 +11,7 @@ use songbird::input::Input;
 use super::hls::GaanaHlsInput;
 use super::model::{self, API_URL, MAX_TRACKS, ORIGIN, ORIGIN_HOST, STREAM_API, USER_AGENT};
 use super::router::{self, RouteKind};
+use crate::common::{load_error, playlist_with_meta};
 use crate::config::{SourceConfigError, SourcesConfig};
 use crate::source::{AudioSource, LoadOutcome, SourceContext};
 
@@ -122,11 +123,7 @@ impl GaanaSource {
         };
         match result {
             Ok(outcome) => outcome,
-            Err(message) => LoadOutcome::Error {
-                message: message.clone(),
-                severity: ExceptionSeverity::Common,
-                cause: message,
-            },
+            Err(message) => load_error(message, ExceptionSeverity::Common),
         }
     }
 
@@ -215,7 +212,7 @@ impl GaanaSource {
             .and_then(|a| a.get("trackcount"))
             .and_then(Value::as_u64)
             .or_else(|| u64::try_from(tracks.len()).ok());
-        Ok(LoadOutcome::Playlist(model::playlist_with_meta(
+        Ok(LoadOutcome::Playlist(playlist_with_meta(
             "album",
             name,
             tracks,
@@ -250,7 +247,7 @@ impl GaanaSource {
             .and_then(|p| p.get("trackcount"))
             .and_then(Value::as_u64)
             .or_else(|| u64::try_from(tracks.len()).ok());
-        Ok(LoadOutcome::Playlist(model::playlist_with_meta(
+        Ok(LoadOutcome::Playlist(playlist_with_meta(
             "playlist",
             name,
             tracks,
@@ -290,7 +287,7 @@ impl GaanaSource {
             .unwrap_or(UNKNOWN_AUTHOR)
             .to_owned();
         let total = u64::try_from(tracks.len()).ok();
-        Ok(LoadOutcome::Playlist(model::playlist_with_meta(
+        Ok(LoadOutcome::Playlist(playlist_with_meta(
             "artist",
             format!("{name}'s Top Tracks"),
             tracks,
