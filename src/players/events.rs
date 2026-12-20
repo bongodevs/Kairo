@@ -94,6 +94,7 @@ impl EventHandler for TrackWatchHandler {
         };
         let (state, handle) = tracks.first()?;
         let pos_ms = u64::try_from(state.position.as_millis()).unwrap_or(0);
+        let play_time_ms = u64::try_from(state.play_time.as_millis()).unwrap_or(0);
         if let Some(limit) = *locked(&self.end_ms)
             && pos_ms >= limit
         {
@@ -101,7 +102,7 @@ impl EventHandler for TrackWatchHandler {
             let _ = handle.stop();
             return Some(Event::Cancel);
         }
-        player.poll_transition(self.generation, pos_ms);
+        player.on_track_tick(self.generation, pos_ms, play_time_ms);
         None
     }
 }
@@ -235,5 +236,131 @@ impl GuildPlayer {
             .to_string();
             self.send_lifecycle(payload).await;
         }
+    }
+
+    pub(super) async fn emit_track_stuck(&self, track: &Track, pos_ms: u64, threshold_ms: u64) {
+        let snap = track.snapshot(Millis::new(pos_ms));
+        if let Ok(wire_track) = encode_snapshot(&snap, self.codecs()) {
+            let payload = json!({
+                "op": "event",
+                "type": "TrackStuckEvent",
+                "guildId": self.guild_id.to_string(),
+                "track": wire_track,
+                "thresholdMs": threshold_ms,
+            })
+            .to_string();
+            self.send_lifecycle(payload).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use kairo_core::track::codec::TrackCodecs;
+    use kairo_core::track::{TrackBuilder, TrackInfo};
+    use kairo_core::{Millis, SourceReference};
+    use kairo_sources::{AudioSourcesConfig, SourceRegistry, SourcesConfig};
+    use songbird::driver::{Bitrate, Scheduler};
+    use songbird::input::Input;
+    use songbird::tracks::Track as SbTrack;
+    use tokio::sync::{mpsc, watch};
+
+    use super::*;
+    use crate::players::settings::PlayerRuntime;
+    use crate::players::transition::{ActiveTrack, StuckState};
+    use crate::server::session::{SessionSink, SessionStore, UpdateQueue};
+
+    #[tokio::test]
+    async fn track_stuck_fires_once_after_arming_and_leaves_track_active() {
+        let sources = Arc::new(
+            SourceRegistry::new(
+                &AudioSourcesConfig::default(),
+                &SourcesConfig::default(),
+                Duration::from_secs(5),
+            )
+            .unwrap(),
+        );
+        let sessions = Arc::new(SessionStore::new(60));
+        sessions.reserve_for("s1", 1);
+        let updates = Arc::new(UpdateQueue::default());
+        let (msg_tx, mut msg_rx) = mpsc::channel(16);
+        let (cancel_tx, _cancel_rx) = watch::channel(None);
+        sessions.attach_sink(
+            "s1",
+            SessionSink { messages: msg_tx, updates: Arc::clone(&updates), cancel: cancel_tx },
+        );
+        let runtime = PlayerRuntime {
+            sources,
+            codecs: Arc::new(TrackCodecs::new()),
+            sessions,
+            scheduler: Scheduler::default(),
+            session_id: String::from("s1"),
+            bitrate: Bitrate::Bits(128_000),
+            connect_timeout: Duration::from_secs(5),
+            default_crossfade: None,
+            start: Instant::now(),
+            stuck_threshold: Duration::from_millis(120),
+        };
+        let player = GuildPlayer::new(GuildId::parse("1").unwrap(), runtime);
+        let track = TrackBuilder::new(
+            SourceReference::new("id1"),
+            TrackInfo {
+                identifier: "id1".into(),
+                is_seekable: true,
+                author: "a".into(),
+                length: Some(Millis::new(60_000)),
+                is_stream: false,
+                title: "t".into(),
+                uri: Some("http://localhost/id1.mp3".into()),
+                artwork_url: None,
+                isrc: None,
+                source_name: "http".into(),
+            },
+        )
+        .source_data(kairo_core::track::SourceData::Probe {
+            name: String::from("mp3"),
+            parameters: None,
+        })
+        .build();
+        let sb = SbTrack::from(Input::from(Vec::<u8>::new()));
+        let handle = player.with_driver(|d| d.play_only(sb));
+        *locked(&player.current) = Some(ActiveTrack {
+            generation: 1,
+            track,
+            handle,
+            end_reason: Arc::new(Mutex::new(None)),
+            end_emitted: Arc::new(AtomicBool::new(false)),
+            end_ms: Arc::new(Mutex::new(None)),
+            last_pos_ms: Arc::new(AtomicU64::new(0)),
+            stuck: Arc::new(StuckState::default()),
+        });
+        player.generation.store(1, Ordering::Release);
+
+        // Unarmed before first frame: waiting > threshold must not emit.
+        tokio::time::sleep(Duration::from_millis(140)).await;
+        player.check_stuck().await;
+        assert!(msg_rx.try_recv().is_err());
+
+        // Arm on first frame, pause beyond threshold, then resume: must not false-trigger.
+        player.on_track_tick(1, 20, 20);
+        player.set_paused(true);
+        tokio::time::sleep(Duration::from_millis(140)).await;
+        player.set_paused(false);
+        player.check_stuck().await;
+        assert!(msg_rx.try_recv().is_err());
+
+        // Real stall while unpaused & armed: emits TrackStuckEvent once + update, keeps track.
+        tokio::time::sleep(Duration::from_millis(140)).await;
+        player.check_stuck().await;
+        player.check_stuck().await;
+        let ev = msg_rx.try_recv().expect("expected TrackStuckEvent");
+        assert!(ev.contains("\"type\":\"TrackStuckEvent\"") && ev.contains("\"thresholdMs\":120"));
+        assert!(msg_rx.try_recv().is_err(), "TrackStuckEvent must fire only once");
+        assert_eq!(updates.drain().len(), 1);
+        assert!(player.has_active_track());
     }
 }

@@ -20,7 +20,7 @@ use super::events::{
     encode_player_update,
 };
 pub(crate) use super::settings::{CrossfadeSettings, PlayerRuntime, PlayerSnapshot, VoiceState};
-use super::transition::{ActiveTrack, FadeState, PreparedNext, TrackInit};
+use super::transition::{ActiveTrack, FadeState, PreparedNext, StuckState, TrackInit};
 use crate::utils::locked;
 
 pub(crate) struct GuildPlayer {
@@ -86,6 +86,65 @@ impl GuildPlayer {
 
     pub(super) fn master_volume_gain(&self) -> f32 {
         f32::from(self.volume.load(Ordering::Acquire)) / 100.0
+    }
+
+    pub(super) fn now_ms(&self) -> u64 {
+        u64::try_from(self.runtime.start.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    pub(super) fn on_track_tick(self: &Arc<Self>, generation: u64, pos_ms: u64, play_time_ms: u64) {
+        if !self.paused.load(Ordering::Acquire)
+            && let Some(stuck) = locked(&self.current)
+                .as_ref()
+                .filter(|c| c.generation == generation)
+                .map(|c| Arc::clone(&c.stuck))
+        {
+            stuck.record(self.now_ms(), play_time_ms);
+        }
+        self.poll_transition(generation, pos_ms);
+    }
+
+    pub(crate) async fn check_stuck(self: &Arc<Self>) {
+        if self.paused.load(Ordering::Acquire) {
+            return;
+        }
+        let threshold_ms =
+            u64::try_from(self.runtime.stuck_threshold.as_millis()).unwrap_or(u64::MAX);
+        if threshold_ms == 0 {
+            return;
+        }
+        let snapshot = {
+            let guard = locked(&self.current);
+            guard.as_ref().map(|c| {
+                (
+                    c.generation,
+                    c.track.make_clone(),
+                    c.last_pos_ms.load(Ordering::Acquire),
+                    Arc::clone(&c.stuck),
+                )
+            })
+        };
+        let Some((generation, track, pos_ms, stuck)) = snapshot else {
+            return;
+        };
+        let now_ms = self.now_ms();
+        if !stuck.is_due(now_ms, threshold_ms) {
+            return;
+        }
+        let still_valid = !self.paused.load(Ordering::Acquire)
+            && locked(&self.current).as_ref().is_some_and(|c| c.generation == generation);
+        if !still_valid || !stuck.claim() {
+            return;
+        }
+        tracing::warn!(guild = %self.guild_id, threshold_ms, pos_ms, "track playback stuck");
+        self.emit_track_stuck(&track, pos_ms, threshold_ms).await;
+        self.emit_update().await;
+    }
+
+    fn reset_stuck_clock(&self) {
+        if let Some(active) = locked(&self.current).as_ref() {
+            active.stuck.reset_clock(self.now_ms());
+        }
     }
 
     pub(crate) fn effective_crossfade_options(&self) -> Option<CrossfadeOptions> {
@@ -333,6 +392,7 @@ impl GuildPlayer {
         let end_emitted = Arc::new(AtomicBool::new(false));
         let end_ms = Arc::new(Mutex::new(end_ms));
         let last_pos_ms = Arc::new(AtomicU64::new(pos_ms));
+        let stuck = Arc::new(StuckState::default());
 
         let sb_track = self.build_sb_track(TrackInit {
             track: &track,
@@ -368,6 +428,7 @@ impl GuildPlayer {
             end_emitted,
             end_ms,
             last_pos_ms,
+            stuck,
         });
         self.runtime.sessions.set_player_playing(&self.runtime.session_id, self.guild_id, !pause);
         self.emit_track_start(&track, pos_ms).await;
@@ -387,6 +448,10 @@ impl GuildPlayer {
     }
 
     pub(crate) fn set_paused(&self, paused: bool) {
+        if !paused {
+            // Reset stuck timer before unpausing so pause duration cannot false-trigger.
+            self.reset_stuck_clock();
+        }
         self.paused.store(paused, Ordering::Release);
         let handles = {
             let mut list = Vec::with_capacity(2);
@@ -432,6 +497,7 @@ impl GuildPlayer {
     pub(crate) async fn seek(&self, position_ms: u64) -> Result<(), String> {
         self.clear_prepared();
         self.reset_fade_for_seek();
+        self.reset_stuck_clock();
         self.tape.reset();
         let (handle, last_pos) = {
             let guard = locked(&self.current);
@@ -449,6 +515,7 @@ impl GuildPlayer {
             if let Some(last_pos) = last_pos {
                 last_pos.store(position_ms, Ordering::Release);
             }
+            self.reset_stuck_clock();
         }
         Ok(())
     }

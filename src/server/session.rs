@@ -194,6 +194,10 @@ impl SessionStore {
         locked(&self.inner).open.get(session_id).map(|s| s.registry.list())
     }
 
+    pub(crate) fn open_players(&self) -> Vec<Arc<GuildPlayer>> {
+        locked(&self.inner).open.values().flat_map(|s| s.registry.list()).collect()
+    }
+
     pub(crate) fn get_player(
         &self,
         session_id: &str,

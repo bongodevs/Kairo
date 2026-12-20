@@ -42,6 +42,7 @@ pub(crate) struct AppState {
     pub(crate) opus_bitrate: Bitrate,
     pub(crate) player_update_interval: Duration,
     pub(crate) voice_connect_timeout: Duration,
+    pub(crate) stuck_threshold: Duration,
     pub(crate) sessions: Arc<SessionStore>,
     pub(crate) scheduler: Scheduler,
     pub(crate) route_planner: Option<Arc<RoutePlanner>>,
@@ -91,6 +92,7 @@ impl AppState {
             opus_bitrate: config.kairo.opus_bitrate(),
             player_update_interval: Duration::from_secs(config.kairo.player_update_interval.max(1)),
             voice_connect_timeout: config.kairo.voice_connect_timeout(),
+            stuck_threshold: config.kairo.stuck_threshold(),
             sessions: Arc::new(SessionStore::new(config.kairo.session_timeout)),
             scheduler: build_scheduler(),
             route_planner,
@@ -159,6 +161,27 @@ pub async fn serve(
     tokio::spawn(async move {
         wait_for_signal().await;
         let _ = signal_tx.send(true);
+    });
+
+    let watchdog_sessions = Arc::clone(&state.sessions);
+    let mut watchdog_stop = shutdown_rx.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                res = watchdog_stop.changed() => {
+                    if res.is_err() || *watchdog_stop.borrow() {
+                        break;
+                    }
+                }
+                _ = tick.tick() => {
+                    for player in watchdog_sessions.open_players() {
+                        player.check_stuck().await;
+                    }
+                }
+            }
+        }
     });
 
     let server = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())

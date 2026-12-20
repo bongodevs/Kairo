@@ -101,6 +101,16 @@ impl EngineConfig {
     pub fn voice_connect_timeout(&self) -> Duration {
         Duration::from_millis(self.timeouts.connect_timeout_ms.max(100))
     }
+
+    #[must_use]
+    pub fn stuck_threshold(&self) -> Duration {
+        let ms = if self.track_stuck_threshold_ms < 100 {
+            10_000
+        } else {
+            self.track_stuck_threshold_ms
+        };
+        Duration::from_millis(ms)
+    }
 }
 
 #[derive(Debug, Clone)]
