@@ -1,15 +1,22 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use kairo_core::track::Track;
 use kairo_filter::{CrossfadeCurve, CrossfadeOptions};
 use songbird::driver::CrossfadeSpec;
 use songbird::input::Input;
+use songbird::input::codecs::{get_codec_registry, get_probe};
 use songbird::tracks::TrackHandle;
+use tokio::task::JoinHandle;
 
 use super::GuildPlayer;
 use crate::utils::locked;
+
+const PREFETCH_LEAD_MS: u64 = 10_000;
+const MIN_AUTO_FADE_MS: u64 = 200;
+
+pub(super) type OpenSlot = Arc<tokio::sync::Mutex<Option<Result<Input, String>>>>;
 
 pub(super) struct ActiveTrack {
     pub(super) generation: u64,
@@ -18,6 +25,7 @@ pub(super) struct ActiveTrack {
     pub(super) end_reason: Arc<std::sync::Mutex<Option<&'static str>>>,
     pub(super) end_emitted: Arc<AtomicBool>,
     pub(super) end_ms: Arc<std::sync::Mutex<Option<u64>>>,
+    pub(super) last_pos_ms: Arc<AtomicU64>,
 }
 
 impl Clone for ActiveTrack {
@@ -29,6 +37,7 @@ impl Clone for ActiveTrack {
             end_reason: Arc::clone(&self.end_reason),
             end_emitted: Arc::clone(&self.end_emitted),
             end_ms: Arc::clone(&self.end_ms),
+            last_pos_ms: Arc::clone(&self.last_pos_ms),
         }
     }
 }
@@ -44,6 +53,19 @@ pub(super) struct TrackInit<'a> {
     pub(super) end_ms: Arc<std::sync::Mutex<Option<u64>>>,
 }
 
+pub(super) struct PreparedNext {
+    pub(super) generation: u64,
+    task: JoinHandle<()>,
+    slot: OpenSlot,
+}
+
+pub(super) struct PendingFade {
+    pub(super) out_generation: u64,
+    pub(super) in_track: Track,
+    pub(super) slot: OpenSlot,
+    task: JoinHandle<()>,
+}
+
 pub(super) struct ActiveFade {
     pub(super) out_generation: u64,
     pub(super) in_generation: u64,
@@ -54,8 +76,17 @@ pub(super) struct ActiveFade {
     pub(super) in_end_ms: Arc<std::sync::Mutex<Option<u64>>>,
 }
 
+#[derive(Default)]
+pub(super) enum FadeState {
+    #[default]
+    Idle,
+    Pending(PendingFade),
+    Active(ActiveFade),
+}
+
 impl ActiveFade {
     fn into_active_track(self) -> ActiveTrack {
+        let initial_pos = self.in_track.initial_position().get();
         ActiveTrack {
             generation: self.in_generation,
             track: self.in_track,
@@ -63,124 +94,312 @@ impl ActiveFade {
             end_reason: self.in_end_reason,
             end_emitted: self.in_end_emitted,
             end_ms: self.in_end_ms,
+            last_pos_ms: Arc::new(AtomicU64::new(initial_pos)),
         }
     }
 }
 
-/// Computes the track position in ms when an automatic crossfade should begin, if any.
+fn track_end_ms(track: &Track, end_ms: Option<u64>) -> Option<u64> {
+    let info = track.info().filter(|i| !i.is_stream)?;
+    match (info.length.map(|m| m.get()), end_ms) {
+        (Some(len), Some(end)) => Some(len.min(end)),
+        (Some(len), None) => Some(len),
+        (None, Some(end)) => Some(end),
+        (None, None) => None,
+    }
+}
+
 pub(super) fn auto_fade_start_ms(
     track: &Track,
     end_ms: Option<u64>,
     options: Option<CrossfadeOptions>,
 ) -> Option<u64> {
     let opts = options.filter(|o| o.duration_ms > 0)?;
-    let info = track.info().filter(|i| !i.is_stream)?;
-    let track_end = match (info.length.map(|m| m.get()), end_ms) {
-        (Some(len), Some(end)) => len.min(end),
-        (Some(len), None) => len,
-        (None, Some(end)) => end,
-        (None, None) => return None,
-    };
+    let track_end = track_end_ms(track, end_ms)?;
     let remaining = track_end.checked_sub(track.initial_position().get())?;
     (remaining > opts.duration_ms).then(|| track_end.saturating_sub(opts.duration_ms))
 }
 
+fn transition_window(
+    track: &Track,
+    end_ms: Option<u64>,
+    options: Option<CrossfadeOptions>,
+) -> Option<(u64, Option<u64>, bool)> {
+    let end = track_end_ms(track, end_ms);
+    if let Some(start_ms) = auto_fade_start_ms(track, end_ms, options) {
+        return Some((start_ms, end, true));
+    }
+    if options.is_some_and(|o| o.gapless) {
+        return end.map(|ms| (ms, Some(ms), false));
+    }
+    None
+}
+
+fn open_in_background(
+    sources: Arc<kairo_sources::SourceRegistry>,
+    track: Track,
+) -> (OpenSlot, JoinHandle<()>) {
+    let slot: OpenSlot = Arc::new(tokio::sync::Mutex::new(None));
+    // Hold the slot mutex before spawning so any awaiter waits for open+probe to finish.
+    let prelocked = slot.clone().try_lock_owned().ok();
+    let task_slot = Arc::clone(&slot);
+    let task = tokio::spawn(async move {
+        let mut guard = match prelocked {
+            Some(g) => g,
+            None => task_slot.lock_owned().await,
+        };
+        let res = match sources.open_input(&track).await {
+            Ok(input) => input
+                .make_playable_async(get_codec_registry(), get_probe())
+                .await
+                .map_err(|err| format!("failed to prepare track: {err}")),
+            Err(err) => Err(err),
+        };
+        *guard = Some(res);
+    });
+    (slot, task)
+}
+
+async fn take_open_input(slot: &OpenSlot) -> Result<Input, String> {
+    let mut guard = slot.lock().await;
+    guard.take().unwrap_or_else(|| Err(String::from("prepared input unavailable")))
+}
+
 impl GuildPlayer {
-    pub(super) fn cancel_active_fade(&self) {
-        if let Some(fade) = locked(&self.active_fade).take() {
-            *locked(&fade.in_end_reason) = Some("replaced");
-            fade.in_end_emitted.store(true, Ordering::Release);
-            let _ = fade.in_handle.stop();
+    pub(super) fn has_active_fade(&self) -> bool {
+        matches!(*locked(&self.fade_state), FadeState::Active(_))
+    }
+
+    pub(super) fn fade_handle(&self) -> Option<TrackHandle> {
+        match &*locked(&self.fade_state) {
+            FadeState::Active(fade) => Some(fade.in_handle.clone()),
+            FadeState::Idle | FadeState::Pending(_) => None,
         }
-        self.fade_starting.store(false, Ordering::Release);
+    }
+
+    pub(super) fn clear_prepared(&self) {
+        if let Some(prep) = locked(&self.prepared_next).take() {
+            prep.task.abort();
+        }
+    }
+
+    pub(super) fn clear_fade(&self) {
+        match std::mem::take(&mut *locked(&self.fade_state)) {
+            FadeState::Idle => {}
+            FadeState::Pending(pending) => pending.task.abort(),
+            FadeState::Active(fade) => {
+                *locked(&fade.in_end_reason) = Some("replaced");
+                fade.in_end_emitted.store(true, Ordering::Release);
+                let _ = fade.in_handle.stop();
+            }
+        }
+    }
+
+    pub(super) fn reset_fade_for_seek(&self) {
+        let restored = match std::mem::take(&mut *locked(&self.fade_state)) {
+            FadeState::Idle => None,
+            FadeState::Pending(pending) => {
+                pending.task.abort();
+                Some(pending.in_track)
+            }
+            FadeState::Active(fade) => {
+                *locked(&fade.in_end_reason) = Some("replaced");
+                fade.in_end_emitted.store(true, Ordering::Release);
+                let _ = fade.in_handle.stop();
+                Some(fade.in_track)
+            }
+        };
+        if let Some(track) = restored {
+            let mut next = locked(&self.next_track);
+            if next.is_none() {
+                *next = Some(track);
+            }
+        }
+    }
+
+    fn take_prepared(&self, generation: u64) -> Option<PreparedNext> {
+        let mut guard = locked(&self.prepared_next);
+        if guard.as_ref().is_some_and(|p| p.generation == generation) { guard.take() } else { None }
+    }
+
+    fn prefetch_next(&self, generation: u64) {
+        if locked(&self.prepared_next).as_ref().is_some_and(|p| p.generation == generation) {
+            return;
+        }
+        let Some(next) = locked(&self.next_track).as_ref().map(Track::make_clone) else {
+            return;
+        };
+        self.clear_prepared();
+        let (slot, task) = open_in_background(Arc::clone(&self.runtime.sources), next);
+        *locked(&self.prepared_next) = Some(PreparedNext { generation, task, slot });
     }
 
     pub(crate) async fn transition_now(self: &Arc<Self>) -> Result<(), String> {
         let current = locked(&self.current)
             .clone()
             .ok_or_else(|| String::from("No active track to transition from"))?;
-        let next = locked(&self.next_track)
-            .take()
-            .ok_or_else(|| String::from("No nextTrack prepared for transition"))?;
+
+        let (next, prepared) = match locked(&self.next_track).take() {
+            Some(next) => {
+                self.clear_fade();
+                (next, self.take_prepared(current.generation))
+            }
+            None => match std::mem::take(&mut *locked(&self.fade_state)) {
+                FadeState::Pending(pending) if pending.out_generation == current.generation => {
+                    let prep = PreparedNext {
+                        generation: current.generation,
+                        task: pending.task,
+                        slot: pending.slot,
+                    };
+                    (pending.in_track, Some(prep))
+                }
+                other => {
+                    *locked(&self.fade_state) = other;
+                    return Err(String::from("No nextTrack prepared for transition"));
+                }
+            },
+        };
+
         let opts = self.effective_crossfade_options();
         let duration_ms = opts
             .map_or(super::settings::default_manual_crossfade_duration_ms(), |o| {
                 o.manual_duration_ms
             });
         let curve = opts.map_or(CrossfadeCurve::SCurve, |o| o.curve);
-        self.begin_transition(current, next, duration_ms, curve, true).await
+        self.run_manual_fade(current, next, prepared, duration_ms, curve).await
     }
 
-    pub(super) fn arm_crossfade_if_due(self: &Arc<Self>, generation: u64, pos_ms: u64) {
-        if self.fade_starting.load(Ordering::Acquire) || locked(&self.active_fade).is_some() {
-            return;
-        }
+    pub(super) fn poll_transition(self: &Arc<Self>, generation: u64, pos_ms: u64) {
         let Some(current) = locked(&self.current).clone().filter(|c| c.generation == generation)
         else {
             return;
         };
-        let opts = self.effective_crossfade_options();
-        let end_ms = *locked(&current.end_ms);
-        let Some(start_ms) = auto_fade_start_ms(&current.track, end_ms, opts) else {
-            return;
-        };
-        if pos_ms < start_ms {
-            return;
-        }
-        let Some(opts) = opts else {
-            return;
-        };
-        if self
-            .fade_starting
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
+        current.last_pos_ms.store(pos_ms, Ordering::Release);
+
+        if !matches!(*locked(&self.fade_state), FadeState::Idle)
+            || locked(&self.next_track).is_none()
         {
             return;
         }
-        let Some(next) = locked(&self.next_track).take() else {
-            self.fade_starting.store(false, Ordering::Release);
+
+        let opts = self.effective_crossfade_options();
+        let end_ms = *locked(&current.end_ms);
+        let Some((trigger_ms, track_end_ms, is_crossfade)) =
+            transition_window(&current.track, end_ms, opts)
+        else {
             return;
+        };
+
+        if pos_ms < trigger_ms.saturating_sub(PREFETCH_LEAD_MS) {
+            return;
+        }
+
+        if !is_crossfade || pos_ms < trigger_ms {
+            self.prefetch_next(generation);
+            return;
+        }
+
+        let Some(opts) = opts else {
+            return;
+        };
+        let (next, slot) = {
+            let mut fade_guard = locked(&self.fade_state);
+            if !matches!(*fade_guard, FadeState::Idle) {
+                return;
+            }
+            let Some(next) = locked(&self.next_track).take() else {
+                return;
+            };
+            let (slot, task) = match self.take_prepared(generation) {
+                Some(prep) => (prep.slot, prep.task),
+                None => open_in_background(Arc::clone(&self.runtime.sources), next.make_clone()),
+            };
+            *fade_guard = FadeState::Pending(PendingFade {
+                out_generation: generation,
+                in_track: next.make_clone(),
+                slot: Arc::clone(&slot),
+                task,
+            });
+            (next, slot)
         };
 
         let player = Arc::clone(self);
         tokio::spawn(async move {
-            if let Err(err) =
-                player.begin_transition(current, next, opts.duration_ms, opts.curve, false).await
-            {
-                tracing::warn!(guild = %player.guild_id, %err, "auto crossfade failed to start");
-                player.fade_starting.store(false, Ordering::Release);
-            }
+            player.run_auto_fade(current, next, opts, track_end_ms, slot).await;
         });
     }
 
-    async fn begin_transition(
+    async fn run_auto_fade(
         self: &Arc<Self>,
         current: ActiveTrack,
         next: Track,
-        duration_ms: u64,
-        curve: CrossfadeCurve,
-        strict: bool,
-    ) -> Result<(), String> {
-        if duration_ms == 0 {
-            self.cancel_active_fade();
-            *locked(&current.end_reason) = Some("gapless");
-            if !current.end_emitted.swap(true, Ordering::AcqRel) {
-                self.emit_track_end(&current.track, "gapless").await;
-            }
-            return self.play_promoted(next).await;
-        }
+        opts: CrossfadeOptions,
+        track_end_ms: Option<u64>,
+        slot: OpenSlot,
+    ) {
+        let mut slot_guard = slot.lock().await;
+        let now_pos = current.last_pos_ms.load(Ordering::Acquire);
+        let duration_ms = match track_end_ms {
+            Some(end) => end.saturating_sub(now_pos).clamp(MIN_AUTO_FADE_MS, opts.duration_ms),
+            None => opts.duration_ms,
+        };
+        let start_pos = next.initial_position().get();
 
-        let input = match self.runtime.sources.open_input(&next).await {
-            Ok(input) => input,
-            Err(err) => {
-                if !strict {
-                    self.emit_track_exception(&next, &err).await;
-                    self.emit_track_end(&next, "loadFailed").await;
+        let opened = {
+            let mut fade_guard = locked(&self.fade_state);
+            let still_pending = matches!(
+                *fade_guard,
+                FadeState::Pending(ref p) if p.out_generation == current.generation
+            );
+            let still_current =
+                locked(&self.current).as_ref().is_some_and(|c| c.generation == current.generation);
+            if !still_pending || !still_current {
+                // Leave the opened input in the slot if track end already claimed PendingFade.
+                return;
+            }
+            let opened = slot_guard
+                .take()
+                .unwrap_or_else(|| Err(String::from("prepared input unavailable")));
+            drop(slot_guard);
+
+            match opened {
+                Ok(input) => Ok(self.start_fade(
+                    &mut fade_guard,
+                    &current,
+                    &next,
+                    input,
+                    duration_ms,
+                    opts.curve,
+                )),
+                Err(err) => {
+                    *fade_guard = FadeState::Idle;
+                    Err(err)
                 }
-                return Err(err);
             }
         };
 
+        match opened {
+            Ok((in_generation, in_handle)) => {
+                self.seek_incoming(in_handle, in_generation, start_pos).await;
+            }
+            Err(err) => {
+                tracing::warn!(guild = %self.guild_id, %err, "auto crossfade failed to start");
+                self.emit_track_exception(&next, &err).await;
+                self.emit_track_end(&next, "loadFailed").await;
+            }
+        }
+    }
+
+    fn start_fade(
+        self: &Arc<Self>,
+        fade_guard: &mut FadeState,
+        current: &ActiveTrack,
+        next: &Track,
+        input: Input,
+        duration_ms: u64,
+        curve: CrossfadeCurve,
+    ) -> (u64, TrackHandle) {
+        let start_pos = next.initial_position().get();
         let in_generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         let in_end_reason = Arc::new(std::sync::Mutex::new(None));
         let in_end_emitted = Arc::new(AtomicBool::new(false));
@@ -188,16 +407,15 @@ impl GuildPlayer {
         let paused = self.paused.load(Ordering::Acquire);
 
         let sb_track = self.build_sb_track(TrackInit {
-            track: &next,
+            track: next,
             input,
             volume: 0.0,
-            paused,
+            paused: paused || start_pos > 0,
             generation: in_generation,
             end_reason: Arc::clone(&in_end_reason),
             end_emitted: Arc::clone(&in_end_emitted),
             end_ms: Arc::clone(&in_end_ms),
         });
-
         let spec = CrossfadeSpec {
             out_uuid: current.handle.uuid(),
             duration: Duration::from_millis(duration_ms),
@@ -208,21 +426,91 @@ impl GuildPlayer {
         if paused {
             self.tape.push_pause_handle(in_handle.clone());
         }
-
-        let start_pos = next.initial_position().get();
-        if start_pos > 0 {
-            let _ = in_handle.seek_async(Duration::from_millis(start_pos)).await;
-        }
-
-        *locked(&self.active_fade) = Some(ActiveFade {
+        *fade_guard = FadeState::Active(ActiveFade {
             out_generation: current.generation,
             in_generation,
-            in_track: next,
-            in_handle,
+            in_track: next.make_clone(),
+            in_handle: in_handle.clone(),
             in_end_reason,
             in_end_emitted,
             in_end_ms,
         });
+        (in_generation, in_handle)
+    }
+
+    async fn seek_incoming(&self, in_handle: TrackHandle, in_generation: u64, start_pos: u64) {
+        if start_pos > 0 {
+            let _ = in_handle.seek_async(Duration::from_millis(start_pos)).await;
+            if !self.paused.load(Ordering::Acquire) {
+                let still_live = matches!(
+                    &*locked(&self.fade_state),
+                    FadeState::Active(f) if f.in_generation == in_generation
+                ) || locked(&self.current)
+                    .as_ref()
+                    .is_some_and(|c| c.generation == in_generation);
+                if still_live {
+                    let _ = in_handle.play();
+                }
+            }
+        }
+    }
+
+    async fn run_manual_fade(
+        self: &Arc<Self>,
+        current: ActiveTrack,
+        next: Track,
+        prepared: Option<PreparedNext>,
+        duration_ms: u64,
+        curve: CrossfadeCurve,
+    ) -> Result<(), String> {
+        if duration_ms == 0 {
+            if let Some(prep) = prepared {
+                prep.task.abort();
+            }
+            self.clear_fade();
+            *locked(&current.end_reason) = Some("gapless");
+            if !current.end_emitted.swap(true, Ordering::AcqRel) {
+                self.emit_track_end(&current.track, "gapless").await;
+            }
+            return self.play_next(next).await;
+        }
+
+        let input = match prepared {
+            Some(prep) => {
+                let _task = prep.task;
+                take_open_input(&prep.slot).await?
+            }
+            None => {
+                let raw = self.runtime.sources.open_input(&next).await?;
+                raw.make_playable_async(get_codec_registry(), get_probe())
+                    .await
+                    .map_err(|err| format!("failed to prepare track: {err}"))?
+            }
+        };
+
+        self.begin_fade(&current, next, input, duration_ms, curve).await
+    }
+
+    async fn begin_fade(
+        self: &Arc<Self>,
+        current: &ActiveTrack,
+        next: Track,
+        input: Input,
+        duration_ms: u64,
+        curve: CrossfadeCurve,
+    ) -> Result<(), String> {
+        let start_pos = next.initial_position().get();
+        let (in_generation, in_handle) = {
+            let mut fade_guard = locked(&self.fade_state);
+            let still_current =
+                locked(&self.current).as_ref().is_some_and(|c| c.generation == current.generation);
+            if !still_current {
+                return Err(String::from("outgoing track ended before crossfade began"));
+            }
+            self.start_fade(&mut fade_guard, current, &next, input, duration_ms, curve)
+        };
+
+        self.seek_incoming(in_handle, in_generation, start_pos).await;
         Ok(())
     }
 
@@ -233,45 +521,72 @@ impl GuildPlayer {
         end_emitted: &AtomicBool,
         raw_reason: &'static str,
     ) {
-        let outgoing_fade = {
-            let mut guard = locked(&self.active_fade);
-            guard
-                .as_ref()
-                .is_some_and(|f| f.out_generation == generation)
-                .then(|| guard.take())
-                .flatten()
-        };
-        if let Some(fade) = outgoing_fade {
-            let promoted = fade.into_active_track();
-            let promoted_track = promoted.track.make_clone();
-            let promoted_handle = promoted.handle.clone();
-            *locked(&self.current) = Some(promoted);
-            self.fade_starting.store(false, Ordering::Release);
-            let _ = promoted_handle.set_volume(self.master_volume_gain());
-            if !end_emitted.swap(true, Ordering::AcqRel) {
-                self.emit_track_end(track, "crossfade").await;
-            }
-            self.emit_track_start(&promoted_track, promoted_track.initial_position().get()).await;
-            return;
+        enum EndKind {
+            OutgoingActive(ActiveFade),
+            OutgoingPending(PendingFade),
+            IncomingActive,
+            None,
         }
 
-        let incoming_fade = {
-            let mut guard = locked(&self.active_fade);
-            guard
-                .as_ref()
-                .is_some_and(|f| f.in_generation == generation)
-                .then(|| guard.take())
-                .flatten()
+        let kind = {
+            let mut guard = locked(&self.fade_state);
+            match std::mem::take(&mut *guard) {
+                FadeState::Active(fade) if fade.out_generation == generation => {
+                    EndKind::OutgoingActive(fade)
+                }
+                FadeState::Pending(pending) if pending.out_generation == generation => {
+                    EndKind::OutgoingPending(pending)
+                }
+                FadeState::Active(fade) if fade.in_generation == generation => {
+                    EndKind::IncomingActive
+                }
+                other => {
+                    *guard = other;
+                    EndKind::None
+                }
+            }
         };
-        if incoming_fade.is_some() {
-            self.fade_starting.store(false, Ordering::Release);
-            if let Some(cur) = locked(&self.current).as_ref() {
-                let _ = cur.handle.set_volume(self.master_volume_gain());
+
+        match kind {
+            EndKind::OutgoingActive(fade) => {
+                let promoted = fade.into_active_track();
+                let promoted_track = promoted.track.make_clone();
+                let promoted_handle = promoted.handle.clone();
+                *locked(&self.current) = Some(promoted);
+                let _ = promoted_handle.set_volume(self.master_volume_gain());
+                if !end_emitted.swap(true, Ordering::AcqRel) {
+                    self.emit_track_end(track, "crossfade").await;
+                }
+                self.emit_track_start(&promoted_track, promoted_track.initial_position().get())
+                    .await;
+                return;
             }
-            if !end_emitted.swap(true, Ordering::AcqRel) {
-                self.emit_track_end(track, raw_reason).await;
+            EndKind::OutgoingPending(pending) => {
+                let was_current = self.clear_generation(generation);
+                if was_current && raw_reason == "finished" {
+                    if !end_emitted.swap(true, Ordering::AcqRel) {
+                        self.emit_track_end(track, "gapless").await;
+                    }
+                    let _task = pending.task;
+                    self.promote_slot(generation, pending.in_track, &pending.slot).await;
+                    return;
+                }
+                pending.task.abort();
+                if !end_emitted.swap(true, Ordering::AcqRel) {
+                    self.emit_track_end(track, raw_reason).await;
+                }
+                return;
             }
-            return;
+            EndKind::IncomingActive => {
+                if let Some(cur) = locked(&self.current).as_ref() {
+                    let _ = cur.handle.set_volume(self.master_volume_gain());
+                }
+                if !end_emitted.swap(true, Ordering::AcqRel) {
+                    self.emit_track_end(track, raw_reason).await;
+                }
+                return;
+            }
+            EndKind::None => {}
         }
 
         let was_current = self.clear_generation(generation);
@@ -284,16 +599,28 @@ impl GuildPlayer {
             None
         };
 
+        let prepared = self.take_prepared(generation);
         if let Some(next) = gapless_next {
             if !end_emitted.swap(true, Ordering::AcqRel) {
                 self.emit_track_end(track, "gapless").await;
             }
-            if let Err(err) = self.play_promoted(next.make_clone()).await {
-                tracing::warn!(guild = %self.guild_id, %err, "gapless successor failed to open");
-                self.emit_track_exception(&next, &err).await;
-                self.emit_track_end(&next, "loadFailed").await;
+            match prepared {
+                Some(prep) => {
+                    let _task = prep.task;
+                    self.promote_slot(generation, next, &prep.slot).await;
+                }
+                None => {
+                    if let Err(err) = self.play_next(next.make_clone()).await {
+                        tracing::warn!(guild = %self.guild_id, %err, "gapless successor failed to open");
+                        self.emit_track_exception(&next, &err).await;
+                        self.emit_track_end(&next, "loadFailed").await;
+                    }
+                }
             }
             return;
+        }
+        if let Some(prep) = prepared {
+            prep.task.abort();
         }
 
         if !end_emitted.swap(true, Ordering::AcqRel) {
@@ -301,9 +628,41 @@ impl GuildPlayer {
         }
     }
 
-    pub(super) async fn play_promoted(self: &Arc<Self>, track: Track) -> Result<(), String> {
+    async fn promote_slot(
+        self: &Arc<Self>,
+        expected_generation: u64,
+        next: Track,
+        slot: &OpenSlot,
+    ) {
+        let opened = take_open_input(slot).await;
+        if self.generation.load(Ordering::Acquire) != expected_generation {
+            return;
+        }
+        match opened {
+            Ok(input) => {
+                if let Err(err) = self.play_opened(next.make_clone(), input).await {
+                    tracing::warn!(guild = %self.guild_id, %err, "successor failed to start");
+                    self.emit_track_exception(&next, &err).await;
+                    self.emit_track_end(&next, "loadFailed").await;
+                }
+            }
+            Err(err) => {
+                tracing::warn!(guild = %self.guild_id, %err, "successor failed to open");
+                self.emit_track_exception(&next, &err).await;
+                self.emit_track_end(&next, "loadFailed").await;
+            }
+        }
+    }
+
+    pub(super) async fn play_next(self: &Arc<Self>, track: Track) -> Result<(), String> {
         let pos_ms = track.initial_position().get();
         let pause = self.paused.load(Ordering::Acquire);
-        self.start_track_internal(track, Some(pos_ms), None, pause, false).await
+        self.start_track(track, Some(pos_ms), None, pause, false).await
+    }
+
+    async fn play_opened(self: &Arc<Self>, track: Track, input: Input) -> Result<(), String> {
+        let pos_ms = track.initial_position().get();
+        let pause = self.paused.load(Ordering::Acquire);
+        self.start_with_input(track, input, Some(pos_ms), None, pause, false).await
     }
 }
