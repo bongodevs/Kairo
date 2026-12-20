@@ -8,7 +8,6 @@ use serde::Deserialize;
 use serde_json::Value;
 use songbird::input::Input;
 
-use super::hls::GaanaHlsInput;
 use super::model::{self, API_URL, MAX_TRACKS, ORIGIN, ORIGIN_HOST, STREAM_API, USER_AGENT};
 use super::router::{self, RouteKind};
 use crate::common::{load_error, playlist_with_meta};
@@ -424,7 +423,10 @@ impl AudioSource for GaanaSource {
         let info = track.info().ok_or_else(|| String::from("unresolved Gaana track"))?;
         let url = self.fetch_stream_url(track, &info.identifier).await?;
         if url.contains(".m3u8") || url.contains("/hls/") {
-            Ok(GaanaHlsInput::new(ctx.http().clone(), url).into())
+            Ok(ctx.vod_hls_input_with_headers(
+                &url,
+                [("User-Agent", USER_AGENT), ("Origin", ORIGIN_HOST), ("Referer", ORIGIN)],
+            ))
         } else {
             Ok(ctx.http_input(&url))
         }

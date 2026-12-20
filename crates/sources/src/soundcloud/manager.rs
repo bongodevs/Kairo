@@ -394,6 +394,6 @@ impl AudioSource for SoundCloudSource {
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| String::from("SoundCloud response missing playback URL"))?;
-        Ok(if is_hls { ctx.hls_input(playback_url) } else { ctx.http_input(playback_url) })
+        Ok(if is_hls { ctx.vod_hls_input(playback_url) } else { ctx.http_input(playback_url) })
     }
 }

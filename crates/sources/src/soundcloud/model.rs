@@ -63,13 +63,21 @@ pub(crate) fn pick_transcoding_identifier(track: &Value) -> Option<String> {
             opus_hls = Some(format!("O:{}", attach_auth(url)));
         } else if proto == "hls" && mime.contains("mp4") && aac_hls.is_none() {
             aac_hls = Some(format!("U:{}", attach_auth(url)));
-        } else if proto == "hls" && mime.contains("mpeg") && mp3_hls.is_none() {
+        } else if proto == "hls"
+            && mime.contains("mpeg")
+            && !mime.contains("mpegurl")
+            && mp3_hls.is_none()
+        {
             mp3_hls = Some(format!("U:{}", attach_auth(url)));
-        } else if proto == "progressive" && mime.contains("mpeg") && mp3_prog.is_none() {
+        } else if proto == "progressive"
+            && mime.contains("mpeg")
+            && !mime.contains("mpegurl")
+            && mp3_prog.is_none()
+        {
             mp3_prog = Some(format!("M:{}", attach_auth(url)));
         }
     }
-    opus_hls.or(aac_hls).or(mp3_hls).or(mp3_prog)
+    opus_hls.or(aac_hls).or(mp3_prog).or(mp3_hls)
 }
 
 pub(crate) fn parse_track(track: &Value, filter_previews: bool) -> Option<Track> {

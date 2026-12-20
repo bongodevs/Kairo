@@ -28,6 +28,7 @@ pub mod yandexmusic;
 pub mod youtube;
 
 mod common;
+mod hls;
 mod http;
 mod keys_api;
 mod local;
