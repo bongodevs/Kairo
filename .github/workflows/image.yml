@@ -3,7 +3,7 @@ name: Image
 on:
   push:
     branches: ["dev", "master"]
-    #tags: ["v*"]
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
