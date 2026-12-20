@@ -12,7 +12,7 @@ async-trait.workspace = true
 base64.workspace = true
 blowfish = { version = "0.9", default-features = false }
 cbc = { version = "0.1", default-features = false }
-des = { version = "0.8", default-features = false }
+des.workspace = true
 futures-util.workspace = true
 hex = "0.4"
 hmac = "0.12"
