@@ -1,12 +1,23 @@
 #![forbid(unsafe_code)]
 
+pub mod amazonmusic;
+pub mod applemusic;
 pub mod config;
+pub mod deezer;
 pub mod gaana;
 pub mod jiosaavn;
+pub mod pandora;
+pub mod qobuz;
+pub mod soundcloud;
 pub mod spotify;
+pub mod tidal;
+pub mod vkmusic;
+pub mod yandexmusic;
 pub mod youtube;
 
+mod common;
 mod http;
+mod keys_api;
 mod local;
 pub mod mirror;
 mod probe;
@@ -57,6 +68,15 @@ impl SourceRegistry {
         self.mount("youtube", enabled, |ctx| youtube::build(cfg, ctx))?;
         self.mount("jiosaavn", enabled, |ctx| jiosaavn::build(cfg, ctx))?;
         self.mount("spotify", enabled, |ctx| Ok(spotify::build(cfg, ctx)))?;
+        self.mount("applemusic", enabled, |ctx| applemusic::build(cfg, ctx))?;
+        self.mount("deezer", enabled, |ctx| Ok(deezer::build(cfg, ctx)))?;
+        self.mount("tidal", enabled, |ctx| tidal::build(cfg, ctx))?;
+        self.mount("pandora", enabled, |ctx| Ok(pandora::build(cfg, ctx)))?;
+        self.mount("amazonmusic", enabled, |ctx| Ok(amazonmusic::build(cfg, ctx)))?;
+        self.mount("soundcloud", enabled, |ctx| Ok(soundcloud::build(cfg, ctx)))?;
+        self.mount("qobuz", enabled, |ctx| Ok(qobuz::build(cfg, ctx)))?;
+        self.mount("yandexmusic", enabled, |ctx| Ok(yandexmusic::build(cfg, ctx)))?;
+        self.mount("vkmusic", enabled, |ctx| Ok(vkmusic::build(cfg, ctx)))?;
         self.mount("gaana", enabled, |ctx| gaana::build(cfg, ctx))?;
         self.mount("local", enabled, |_| Ok(Some(local::LocalSource)))?;
         self.mount("http", enabled, |_| Ok(Some(http::HttpSource)))?;
@@ -119,7 +139,21 @@ impl SourceRegistry {
         if let Some(providers) = source.mirror_providers() {
             return self.open_mirror(track, providers).await;
         }
-        source.open(track, &self.ctx).await
+        match source.open(track, &self.ctx).await {
+            Ok(input) => Ok(input),
+            Err(err) => {
+                if let Some(providers) = source.fallback_mirrors() {
+                    tracing::warn!(
+                        source = info.source_name,
+                        title = %info.title,
+                        err = %err,
+                        "direct playback failed, falling back to mirror"
+                    );
+                    return self.open_mirror(track, providers).await;
+                }
+                Err(err)
+            }
+        }
     }
 
     /// Resolves a non-playable metadata track to a concrete track from the first matching mirror.
@@ -179,7 +213,11 @@ impl SourceRegistry {
     /// Opens either the track's `previewUrl` or the best resolved mirror backend input.
     pub async fn open_mirror(&self, track: &Track, providers: &[String]) -> Result<Input, String> {
         if let Some(url) = mirror::preview_url(track)? {
-            return Ok(self.ctx.http_input(&url));
+            return Ok(if url.contains(".m3u8") {
+                self.ctx.hls_input(&url)
+            } else {
+                self.ctx.http_input(&url)
+            });
         }
         let resolved = self.resolve_mirror(track, providers).await?;
         let info =

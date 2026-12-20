@@ -5,9 +5,11 @@ use aes::cipher::generic_array::GenericArray;
 use aes::cipher::{BlockDecrypt, KeyInit};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use kairo_core::track::{Playlist, Track, TrackBuilder, TrackInfo, UNKNOWN_AUTHOR};
+use kairo_core::track::{Track, TrackBuilder, TrackInfo, UNKNOWN_AUTHOR};
 use kairo_core::{Millis, SourceReference};
 use serde_json::{Map, Value};
+
+use crate::common::id_str;
 
 pub(crate) const SOURCE: &str = "gaana";
 pub(crate) const MAX_TRACKS: usize = 1_000;
@@ -187,43 +189,7 @@ pub(crate) fn artwork(raw: &Value) -> Option<String> {
 }
 
 pub(crate) fn string_or_int(raw: &Value, keys: &[&str]) -> Option<String> {
-    for key in keys {
-        let Some(val) = raw.get(key) else {
-            continue;
-        };
-        if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-            return Some(s.to_owned());
-        }
-        if let Some(n) = val.as_u64() {
-            return Some(n.to_string());
-        }
-        if let Some(n) = val.as_i64()
-            && n >= 0
-        {
-            return Some(n.to_string());
-        }
-    }
-    None
-}
-
-pub(crate) fn playlist_with_meta(
-    kind: &str,
-    name: String,
-    tracks: Vec<Track>,
-    url: String,
-    artwork_url: Option<String>,
-    author: Option<String>,
-    total_tracks: Option<u64>,
-) -> Playlist {
-    let mut plugin_info = Map::new();
-    plugin_info.insert(String::from("type"), Value::String(kind.to_owned()));
-    plugin_info.insert(String::from("url"), Value::String(url));
-    plugin_info.insert(String::from("artworkUrl"), artwork_url.map_or(Value::Null, Value::String));
-    plugin_info.insert(String::from("author"), author.map_or(Value::Null, Value::String));
-    if let Some(total) = total_tracks {
-        plugin_info.insert(String::from("totalTracks"), Value::from(total));
-    }
-    Playlist::new(name, tracks).with_plugin_info(plugin_info)
+    keys.iter().find_map(|key| id_str(raw.get(key)))
 }
 
 fn field<'a>(raw: &'a Value, key: &str) -> Option<&'a Value> {

@@ -10,14 +10,20 @@ workspace = true
 aes = { version = "0.8", default-features = false }
 async-trait.workspace = true
 base64.workspace = true
-des.workspace = true
+blowfish = { version = "0.9", default-features = false }
+cbc = { version = "0.1", default-features = false }
+des = { version = "0.8", default-features = false }
 futures-util.workspace = true
+hex = "0.4"
+hmac = "0.12"
 kairo-core = { path = "../core" }
+md-5 = "0.10"
 regex.workspace = true
 reqwest.workspace = true
 rustls-rustcrypto.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 songbird = { path = "../songbird", default-features = false, features = ["driver", "rustls", "tungstenite", "all-codecs"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }

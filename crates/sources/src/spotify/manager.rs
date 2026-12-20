@@ -1,5 +1,4 @@
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use kairo_core::ExceptionSeverity;
@@ -10,6 +9,7 @@ use songbird::input::Input;
 
 use super::model::{self, MAX_TRACKS};
 use super::router::{self, RouteKind};
+use crate::common::{now_ms, playlist_with_meta};
 use crate::config::SourcesConfig;
 use crate::source::{AudioSource, LoadOutcome, SourceContext};
 
@@ -242,7 +242,8 @@ impl SpotifySource {
         if tracks.is_empty() {
             return Ok(LoadOutcome::Empty);
         }
-        Ok(LoadOutcome::Playlist(model::playlist_with_meta(
+        Ok(LoadOutcome::Playlist(playlist_with_meta(
+            "playlist",
             String::from("Spotify Recommendations"),
             tracks,
             format!("https://open.spotify.com/track/{id}"),
@@ -327,7 +328,8 @@ impl SpotifySource {
         if tracks.is_empty() {
             return Ok(LoadOutcome::Empty);
         }
-        Ok(LoadOutcome::Playlist(model::playlist_with_meta(
+        Ok(LoadOutcome::Playlist(playlist_with_meta(
+            "playlist",
             name,
             tracks,
             format!("https://open.spotify.com/playlist/{id}"),
@@ -403,8 +405,8 @@ impl SpotifySource {
         if tracks.is_empty() {
             return Ok(LoadOutcome::Empty);
         }
-        Ok(LoadOutcome::Playlist(model::playlist_with_meta(
-            name, tracks, album_url, image, artist, total,
+        Ok(LoadOutcome::Playlist(playlist_with_meta(
+            "playlist", name, tracks, album_url, image, artist, total,
         )))
     }
 
@@ -444,7 +446,8 @@ impl SpotifySource {
             return Ok(LoadOutcome::Empty);
         }
         let total = u64::try_from(tracks.len()).ok();
-        Ok(LoadOutcome::Playlist(model::playlist_with_meta(
+        Ok(LoadOutcome::Playlist(playlist_with_meta(
+            "playlist",
             format!("{artist_name}'s Top Tracks"),
             tracks,
             format!("https://open.spotify.com/artist/{id}"),
@@ -492,10 +495,4 @@ impl AudioSource for SpotifySource {
     async fn open(&self, _track: &Track, _ctx: &SourceContext) -> Result<Input, String> {
         Err(String::from("spotify tracks require mirror playback via SourceRegistry"))
     }
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
