@@ -101,7 +101,7 @@ impl EventHandler for TrackWatchHandler {
             let _ = handle.stop();
             return Some(Event::Cancel);
         }
-        player.arm_crossfade_if_due(self.generation, pos_ms);
+        player.poll_transition(self.generation, pos_ms);
         None
     }
 }
