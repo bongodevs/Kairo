@@ -204,6 +204,8 @@ pub(crate) async fn update_player(
         bitrate: state.opus_bitrate,
         connect_timeout: state.voice_connect_timeout,
         default_crossfade: state.default_crossfade,
+        frame_buffer_duration: state.frame_buffer_duration,
+        async_frame_buffering: state.async_frame_buffering,
         start: state.start,
         stuck_threshold: state.stuck_threshold,
     };
