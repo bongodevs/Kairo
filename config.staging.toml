@@ -1,0 +1,8 @@
+# Select explicitly with KAIRO_CONFIG=config.staging.toml. Supply KAIRO_PASSWORD at launch.
+[server]
+address = "127.0.0.1"
+port = 2334
+
+[kairo]
+asyncFrameBuffering = true
+frameBufferDurationMs = 5000

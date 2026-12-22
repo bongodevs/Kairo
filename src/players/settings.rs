@@ -33,6 +33,8 @@ pub(crate) struct PlayerRuntime {
     pub(crate) bitrate: Bitrate,
     pub(crate) connect_timeout: Duration,
     pub(crate) default_crossfade: Option<CrossfadeOptions>,
+    pub(crate) frame_buffer_duration: Duration,
+    pub(crate) async_frame_buffering: bool,
     pub(crate) start: Instant,
     pub(crate) stuck_threshold: Duration,
 }

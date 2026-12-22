@@ -51,6 +51,7 @@ pub struct EngineConfig {
     pub player_update_interval: u64,
     pub buffer_duration_ms: Option<i64>,
     pub frame_buffer_duration_ms: u64,
+    pub async_frame_buffering: bool,
     pub track_stuck_threshold_ms: u64,
     pub opus_encoding_quality: Option<i64>,
     pub opus_encoding_bitrate: Option<i64>,
@@ -71,6 +72,7 @@ impl Default for EngineConfig {
             player_update_interval: 5,
             buffer_duration_ms: None,
             frame_buffer_duration_ms: 5_000,
+            async_frame_buffering: false,
             track_stuck_threshold_ms: 10_000,
             opus_encoding_quality: None,
             opus_encoding_bitrate: None,
@@ -100,6 +102,12 @@ impl EngineConfig {
     #[must_use]
     pub fn voice_connect_timeout(&self) -> Duration {
         Duration::from_millis(self.timeouts.connect_timeout_ms.max(100))
+    }
+
+    /// Raw frame buffer duration; Songbird performs ceiling-division and clamping once in `frame_slots`.
+    #[must_use]
+    pub fn frame_buffer_duration(&self) -> Duration {
+        Duration::from_millis(self.frame_buffer_duration_ms)
     }
 
     #[must_use]

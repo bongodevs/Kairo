@@ -280,6 +280,8 @@ impl GuildPlayer {
             let cfg = DriverConfig::default()
                 .use_softclip(true)
                 .driver_timeout(Some(self.runtime.connect_timeout))
+                .frame_buffer_duration(self.runtime.frame_buffer_duration)
+                .async_frame_buffering(self.runtime.async_frame_buffering)
                 .scheduler(self.runtime.scheduler.clone());
             let mut driver = Driver::new(cfg);
             driver.set_bitrate(self.runtime.bitrate);

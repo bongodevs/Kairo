@@ -302,6 +302,8 @@ mod tests {
             bitrate: Bitrate::Bits(128_000),
             connect_timeout: Duration::from_secs(5),
             default_crossfade: None,
+            frame_buffer_duration: Duration::from_secs(5),
+            async_frame_buffering: false,
             start: Instant::now(),
             stuck_threshold: Duration::from_millis(120),
         };
@@ -362,5 +364,129 @@ mod tests {
         assert!(msg_rx.try_recv().is_err(), "TrackStuckEvent must fire only once");
         assert_eq!(updates.drain().len(), 1);
         assert!(player.has_active_track());
+    }
+
+    #[tokio::test]
+    async fn stress_8_guilds_shared_worker_watchdog_fires_track_stuck_on_not_ready_stall() {
+        let sources = Arc::new(
+            SourceRegistry::new(
+                &AudioSourcesConfig::default(),
+                &SourcesConfig::default(),
+                Duration::from_secs(5),
+            )
+            .unwrap(),
+        );
+        let sessions = Arc::new(SessionStore::new(60));
+        let updates = Arc::new(UpdateQueue::default());
+        let shared_scheduler = super::super::build_scheduler();
+
+        let mut players = Vec::with_capacity(8);
+        let mut msg_rxs = Vec::with_capacity(8);
+        for g in 0..8u64 {
+            let sid = format!("s{g}");
+            sessions.reserve_for(&sid, g + 1);
+            let (tx, rx) = mpsc::channel(16);
+            msg_rxs.push(rx);
+            sessions.attach_sink(
+                &sid,
+                SessionSink {
+                    messages: tx,
+                    updates: Arc::clone(&updates),
+                    cancel: watch::channel(None).0,
+                },
+            );
+            let runtime = PlayerRuntime {
+                sources: Arc::clone(&sources),
+                codecs: Arc::new(TrackCodecs::new()),
+                sessions: Arc::clone(&sessions),
+                scheduler: shared_scheduler.clone(),
+                session_id: sid,
+                bitrate: Bitrate::Bits(128_000),
+                connect_timeout: Duration::from_secs(5),
+                default_crossfade: None,
+                frame_buffer_duration: Duration::from_secs(5),
+                async_frame_buffering: true,
+                start: Instant::now(),
+                stuck_threshold: Duration::from_secs(2),
+            };
+            let guild_id = GuildId::parse(&(g + 100).to_string()).unwrap();
+            let player = GuildPlayer::new(guild_id, runtime);
+            let track = TrackBuilder::new(
+                SourceReference::new(format!("id{g}")),
+                TrackInfo {
+                    identifier: format!("id{g}"),
+                    is_seekable: true,
+                    author: "a".into(),
+                    length: Some(Millis::new(60_000)),
+                    is_stream: false,
+                    title: "t".into(),
+                    uri: Some(format!("http://localhost/id{g}.mp3")),
+                    artwork_url: None,
+                    isrc: None,
+                    source_name: "http".into(),
+                },
+            )
+            .source_data(kairo_core::track::SourceData::Probe {
+                name: String::from("mp3"),
+                parameters: None,
+            })
+            .build();
+            let sb = SbTrack::from(Input::from(Vec::<u8>::new()));
+            let handle = player.with_driver(|d| d.play_only(sb));
+            *locked(&player.current) = Some(ActiveTrack {
+                generation: 1,
+                track,
+                handle,
+                end_reason: Arc::new(Mutex::new(None)),
+                end_emitted: Arc::new(AtomicBool::new(false)),
+                end_ms: Arc::new(Mutex::new(None)),
+                last_pos_ms: Arc::new(AtomicU64::new(0)),
+                stuck: Arc::new(StuckState::default()),
+            });
+            player.generation.store(1, Ordering::Release);
+            player.on_track_tick(1, 1000, 1000);
+            players.push(player);
+        }
+
+        // Spawn real 1s Kairo watchdog loop across all 8 players (no manual single check_stuck call).
+        let watchdog_players = players.clone();
+        let watchdog = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(1));
+            interval.tick().await;
+            for _ in 0..4 {
+                interval.tick().await;
+                for p in &watchdog_players {
+                    p.check_stuck().await;
+                }
+            }
+        });
+
+        // Healthy guilds 0..7 advance position every 20ms; Guild 7 stalls in NotReady (frozen at 1000ms) for 3.2s.
+        let mut tick_ms = 1000u64;
+        for _ in 0..160 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            tick_ms += 20;
+            for p in &players[..7] {
+                p.on_track_tick(1, tick_ms, tick_ms);
+            }
+        }
+        watchdog.await.unwrap();
+
+        for (idx, rx) in msg_rxs[..7].iter_mut().enumerate() {
+            assert!(rx.try_recv().is_err(), "healthy guild {idx} must not emit TrackStuckEvent");
+        }
+        let stuck_ev = msg_rxs[7]
+            .try_recv()
+            .expect("Guild 7 must emit TrackStuckEvent via 1s watchdog on NotReady stall");
+        assert!(
+            stuck_ev.contains("\"type\":\"TrackStuckEvent\"")
+                && stuck_ev.contains("\"thresholdMs\":2000")
+        );
+        assert!(msg_rxs[7].try_recv().is_err(), "TrackStuckEvent must fire once");
+
+        // Recover Guild 7 cleanly without position jump.
+        players[7].on_track_tick(1, 1020, 1020);
+        let cur = locked(&players[7].current);
+        assert_eq!(cur.as_ref().unwrap().last_pos_ms.load(Ordering::Acquire), 1020);
     }
 }
