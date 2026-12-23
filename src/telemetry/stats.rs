@@ -128,11 +128,17 @@ impl CpuSampler {
             .process(pid)
             .map_or(0.0, |p| f64::from(p.cpu_usage()) / (100.0 * f64::from(cores.max(1))));
 
-        let total = system.total_memory();
-        let used = system.used_memory();
-        let free = system.free_memory();
-        let proc_rss = system.process(pid).map_or(0, |p| p.memory());
-        let mem = MemoryStats { free, used, allocated: proc_rss, reservable: total };
+        let process = system.process(pid);
+        let used = process.map_or(0, sysinfo::Process::memory);
+        let reservable = process
+            .and_then(sysinfo::Process::cgroup_limits)
+            .map_or(system.total_memory(), |limits| limits.total_memory);
+        let mem = MemoryStats {
+            free: reservable.saturating_sub(used),
+            used,
+            allocated: used,
+            reservable,
+        };
         (system_load.clamp(0.0, 1.0), process_load.clamp(0.0, 1.0), mem)
     }
 }
@@ -224,4 +230,17 @@ pub(crate) fn render_prometheus(state: &AppState) -> String {
     }
     let _ = writeln!(out, "kairo_scraped_timestamp_ms {}", now_millis());
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CpuSampler;
+
+    #[test]
+    fn memory_reports_current_process_resident_bytes() {
+        let (_, _, memory) = CpuSampler::new().sample(1);
+        assert!(memory.used > 0);
+        assert_eq!(memory.used, memory.allocated);
+        assert_eq!(memory.free, memory.reservable.saturating_sub(memory.used));
+    }
 }
