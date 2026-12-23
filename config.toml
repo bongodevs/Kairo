@@ -13,9 +13,7 @@ password = "youshallnotpass"
 playerUpdateInterval = 5
 # The reference's native sender queue; Kairo has no equivalent queue and warns if this is set.
 # bufferDurationMs = 400
-# Experimental per-track frame lookahead. Refills begin at half capacity.
-# Enable only for staging until the shared worker and cancellation work is complete.
-asyncFrameBuffering = false
+# Per-track frame lookahead. Refills begin at half capacity.
 frameBufferDurationMs = 5000
 trackStuckThresholdMs = 10000
 # Opus encoder quality, 0 to 10 (10 is best and most expensive).

@@ -6,21 +6,15 @@ pub(crate) mod transition;
 
 use std::collections::HashMap;
 use std::fmt;
-use std::num::NonZeroUsize;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
-use songbird::driver::{Scheduler, SchedulerConfig, SchedulerMode};
+use songbird::driver::{Scheduler, SchedulerConfig};
 
 use crate::utils::locked;
 
 pub(crate) fn build_scheduler() -> Scheduler {
-    let mut cfg = SchedulerConfig::default();
-    if let Some(n) = NonZeroUsize::new(8) {
-        cfg.strategy = SchedulerMode::MaxPerThread(n);
-    }
-    cfg.move_expensive_tasks = true;
-    Scheduler::new(cfg)
+    Scheduler::new(SchedulerConfig::default())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
