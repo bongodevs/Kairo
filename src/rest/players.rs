@@ -288,7 +288,7 @@ pub(crate) async fn update_player(
             if let Some(paused) = body.paused {
                 player.set_paused(paused);
             }
-            player.stop();
+            player.stop().await;
         }
         TrackAction::Play(track) => {
             if !(query.no_replace && player.has_active_track()) {

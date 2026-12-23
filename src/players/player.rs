@@ -32,6 +32,7 @@ pub(crate) struct GuildPlayer {
     pub(super) next_track: Mutex<Option<Track>>,
     crossfade_override: Mutex<Option<Option<CrossfadeOptions>>>,
     pub(super) fade_state: Mutex<FadeState>,
+    pub(super) fade_events: tokio::sync::Mutex<()>,
     pub(super) prepared_next: Mutex<Option<PreparedNext>>,
     pub(super) tape: Arc<TapeController>,
     pub(super) generation: AtomicU64,
@@ -56,6 +57,7 @@ impl GuildPlayer {
             next_track: Mutex::new(None),
             crossfade_override: Mutex::new(None),
             fade_state: Mutex::new(FadeState::Idle),
+            fade_events: tokio::sync::Mutex::new(()),
             prepared_next: Mutex::new(None),
             tape: Arc::new(TapeController::new()),
             generation: AtomicU64::new(0),
@@ -362,7 +364,7 @@ impl GuildPlayer {
     ) -> Result<(), String> {
         if clear_pending {
             self.clear_prepared();
-            self.clear_fade();
+            self.clear_fade("replaced").await;
             *locked(&self.next_track) = None;
         }
         let input = self.runtime.sources.open_input(&track).await?;
@@ -437,10 +439,10 @@ impl GuildPlayer {
         Ok(())
     }
 
-    pub(crate) fn stop(&self) {
+    pub(crate) async fn stop(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.clear_prepared();
-        self.clear_fade();
+        self.clear_fade("stopped").await;
         *locked(&self.next_track) = None;
         self.tape.snap_playing();
         if let Some(active) = locked(&self.current).as_ref() {
@@ -498,7 +500,7 @@ impl GuildPlayer {
 
     pub(crate) async fn seek(&self, position_ms: u64) -> Result<(), String> {
         self.clear_prepared();
-        self.reset_fade_for_seek();
+        self.reset_fade_for_seek().await;
         self.reset_stuck_clock();
         self.tape.reset();
         let (handle, last_pos) = {
@@ -547,7 +549,7 @@ impl GuildPlayer {
         let _guard = self.voice_connect.lock().await;
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.clear_prepared();
-        self.clear_fade();
+        self.clear_fade("cleanup").await;
         *locked(&self.next_track) = None;
         self.tape.set_options(None);
         if let Some(active) = locked(&self.current).take() {
