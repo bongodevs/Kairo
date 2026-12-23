@@ -303,7 +303,6 @@ mod tests {
             connect_timeout: Duration::from_secs(5),
             default_crossfade: None,
             frame_buffer_duration: Duration::from_secs(5),
-            async_frame_buffering: false,
             start: Instant::now(),
             stuck_threshold: Duration::from_millis(120),
         };
@@ -405,7 +404,6 @@ mod tests {
                 connect_timeout: Duration::from_secs(5),
                 default_crossfade: None,
                 frame_buffer_duration: Duration::from_secs(5),
-                async_frame_buffering: true,
                 start: Instant::now(),
                 stuck_threshold: Duration::from_secs(2),
             };
