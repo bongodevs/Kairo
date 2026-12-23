@@ -3035,8 +3035,8 @@ dependencies = [
 
 [[package]]
 name = "sources"
-version = "0.1.36"
-source = "git+https://github.com/bongodevs/sources?tag=v0.1.36#3fa371835126ba60988a7a8a97a854f44f807a6c"
+version = "0.1.37"
+source = "git+https://github.com/bongodevs/sources?tag=v0.1.37#3fc0079aa567e95c0e5d51c86c08772a5d3acc08"
 dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",
