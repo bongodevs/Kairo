@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, Weak};
 
 use async_trait::async_trait;
@@ -29,9 +29,6 @@ impl EventHandler for TrackEndHandler {
         let Some(player) = self.player.upgrade() else {
             return Some(Event::Cancel);
         };
-        if self.end_emitted.load(Ordering::Acquire) {
-            return Some(Event::Cancel);
-        }
         let reason = locked(&self.end_reason).take().unwrap_or_else(|| match ctx {
             EventContext::Track(tracks)
                 if tracks

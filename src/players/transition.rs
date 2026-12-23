@@ -116,6 +116,7 @@ pub(super) struct ActiveFade {
     pub(super) in_end_reason: Arc<std::sync::Mutex<Option<&'static str>>>,
     pub(super) in_end_emitted: Arc<AtomicBool>,
     pub(super) in_end_ms: Arc<std::sync::Mutex<Option<u64>>>,
+    announced: bool,
 }
 
 #[derive(Default)]
@@ -226,20 +227,28 @@ impl GuildPlayer {
         }
     }
 
-    pub(super) fn clear_fade(&self) {
-        match std::mem::take(&mut *locked(&self.fade_state)) {
+    pub(super) async fn clear_fade(&self, reason: &'static str) {
+        let _events = self.fade_events.lock().await;
+        let taken = std::mem::take(&mut *locked(&self.fade_state));
+        match taken {
             FadeState::Idle => {}
             FadeState::Pending(pending) => pending.task.abort(),
             FadeState::Active(fade) => {
-                *locked(&fade.in_end_reason) = Some("replaced");
+                *locked(&fade.in_end_reason) = Some(reason);
                 fade.in_end_emitted.store(true, Ordering::Release);
+                let announced = fade.announced;
                 let _ = fade.in_handle.stop();
+                if announced {
+                    self.emit_track_end(&fade.in_track, reason).await;
+                }
             }
         }
     }
 
-    pub(super) fn reset_fade_for_seek(&self) {
-        let restored = match std::mem::take(&mut *locked(&self.fade_state)) {
+    pub(super) async fn reset_fade_for_seek(&self) {
+        let _events = self.fade_events.lock().await;
+        let taken = std::mem::take(&mut *locked(&self.fade_state));
+        let restored = match taken {
             FadeState::Idle => None,
             FadeState::Pending(pending) => {
                 pending.task.abort();
@@ -248,7 +257,11 @@ impl GuildPlayer {
             FadeState::Active(fade) => {
                 *locked(&fade.in_end_reason) = Some("replaced");
                 fade.in_end_emitted.store(true, Ordering::Release);
+                let announced = fade.announced;
                 let _ = fade.in_handle.stop();
+                if announced {
+                    self.emit_track_end(&fade.in_track, "replaced").await;
+                }
                 Some(fade.in_track)
             }
         };
@@ -282,9 +295,10 @@ impl GuildPlayer {
             .clone()
             .ok_or_else(|| String::from("No active track to transition from"))?;
 
-        let (next, prepared) = match locked(&self.next_track).take() {
+        let taken_next = locked(&self.next_track).take();
+        let (next, prepared) = match taken_next {
             Some(next) => {
-                self.clear_fade();
+                self.clear_fade("replaced").await;
                 (next, self.take_prepared(current.generation))
             }
             None => match std::mem::take(&mut *locked(&self.fade_state)) {
@@ -423,6 +437,7 @@ impl GuildPlayer {
 
         match opened {
             Ok((in_generation, in_handle)) => {
+                self.announce_fade_start(&current, &next, in_generation, start_pos).await;
                 self.seek_incoming(in_handle, in_generation, start_pos).await;
             }
             Err(err) => {
@@ -477,8 +492,38 @@ impl GuildPlayer {
             in_end_reason,
             in_end_emitted,
             in_end_ms,
+            announced: false,
         });
         (in_generation, in_handle)
+    }
+
+    async fn announce_fade_start(
+        &self,
+        current: &ActiveTrack,
+        next: &Track,
+        in_generation: u64,
+        pos_ms: u64,
+    ) {
+        let _events = self.fade_events.lock().await;
+        let announce = {
+            let mut guard = locked(&self.fade_state);
+            match &mut *guard {
+                FadeState::Active(fade)
+                    if fade.in_generation == in_generation && !fade.announced =>
+                {
+                    fade.announced = true;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if !announce {
+            return;
+        }
+        if !current.end_emitted.swap(true, Ordering::AcqRel) {
+            self.emit_track_end(&current.track, "crossfade").await;
+        }
+        self.emit_track_start(next, pos_ms).await;
     }
 
     async fn seek_incoming(&self, in_handle: TrackHandle, in_generation: u64, start_pos: u64) {
@@ -510,7 +555,7 @@ impl GuildPlayer {
             if let Some(prep) = prepared {
                 prep.task.abort();
             }
-            self.clear_fade();
+            self.clear_fade("replaced").await;
             *locked(&current.end_reason) = Some("gapless");
             if !current.end_emitted.swap(true, Ordering::AcqRel) {
                 self.emit_track_end(&current.track, "gapless").await;
@@ -553,6 +598,7 @@ impl GuildPlayer {
             self.start_fade(&mut fade_guard, current, &next, input, duration_ms, curve)
         };
 
+        self.announce_fade_start(current, &next, in_generation, start_pos).await;
         self.seek_incoming(in_handle, in_generation, start_pos).await;
         Ok(())
     }
@@ -567,10 +613,11 @@ impl GuildPlayer {
         enum EndKind {
             OutgoingActive(ActiveFade),
             OutgoingPending(PendingFade),
-            IncomingActive,
+            IncomingActive(ActiveFade),
             None,
         }
 
+        let events = self.fade_events.lock().await;
         let kind = {
             let mut guard = locked(&self.fade_state);
             match std::mem::take(&mut *guard) {
@@ -581,7 +628,7 @@ impl GuildPlayer {
                     EndKind::OutgoingPending(pending)
                 }
                 FadeState::Active(fade) if fade.in_generation == generation => {
-                    EndKind::IncomingActive
+                    EndKind::IncomingActive(fade)
                 }
                 other => {
                     *guard = other;
@@ -592,16 +639,19 @@ impl GuildPlayer {
 
         match kind {
             EndKind::OutgoingActive(fade) => {
+                let announced = fade.announced;
                 let promoted = fade.into_active_track();
                 let promoted_track = promoted.track.make_clone();
                 let promoted_handle = promoted.handle.clone();
                 *locked(&self.current) = Some(promoted);
                 let _ = promoted_handle.set_volume(self.master_volume_gain());
-                if !end_emitted.swap(true, Ordering::AcqRel) {
-                    self.emit_track_end(track, "crossfade").await;
+                if !announced {
+                    if !end_emitted.swap(true, Ordering::AcqRel) {
+                        self.emit_track_end(track, "crossfade").await;
+                    }
+                    self.emit_track_start(&promoted_track, promoted_track.initial_position().get())
+                        .await;
                 }
-                self.emit_track_start(&promoted_track, promoted_track.initial_position().get())
-                    .await;
                 return;
             }
             EndKind::OutgoingPending(pending) => {
@@ -611,6 +661,7 @@ impl GuildPlayer {
                         self.emit_track_end(track, "gapless").await;
                     }
                     let _task = pending.task;
+                    drop(events);
                     self.promote_slot(generation, pending.in_track, &pending.slot).await;
                     return;
                 }
@@ -620,11 +671,11 @@ impl GuildPlayer {
                 }
                 return;
             }
-            EndKind::IncomingActive => {
+            EndKind::IncomingActive(fade) => {
                 if let Some(cur) = locked(&self.current).as_ref() {
                     let _ = cur.handle.set_volume(self.master_volume_gain());
                 }
-                if !end_emitted.swap(true, Ordering::AcqRel) {
+                if !end_emitted.swap(true, Ordering::AcqRel) && fade.announced {
                     self.emit_track_end(track, raw_reason).await;
                 }
                 return;
@@ -650,9 +701,11 @@ impl GuildPlayer {
             match prepared {
                 Some(prep) => {
                     let _task = prep.task;
+                    drop(events);
                     self.promote_slot(generation, next, &prep.slot).await;
                 }
                 None => {
+                    drop(events);
                     if let Err(err) = self.play_next(next.make_clone()).await {
                         tracing::warn!(guild = %self.guild_id, %err, "gapless successor failed to open");
                         self.emit_track_exception(&next, &err).await;
@@ -709,3 +762,6 @@ impl GuildPlayer {
         self.start_with_input(track, input, Some(pos_ms), None, pause, false).await
     }
 }
+
+#[cfg(test)]
+mod tests;
