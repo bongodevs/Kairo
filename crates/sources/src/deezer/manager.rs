@@ -240,6 +240,98 @@ impl DeezerSource {
         Ok(if tracks.is_empty() { LoadOutcome::Empty } else { LoadOutcome::Search(tracks) })
     }
 
+    pub(crate) async fn find_track_id(
+        &self,
+        title: &str,
+        author: &str,
+        isrc: Option<&str>,
+    ) -> Option<String> {
+        if let Some(code) = isrc.map(str::trim).filter(|s| !s.is_empty())
+            && let Ok(LoadOutcome::Track(t)) = self.isrc(code, false).await
+            && let Some(id) = t.info().map(|i| i.identifier.clone())
+        {
+            return Some(id);
+        }
+        let query = format!("{title} {author}");
+        if let Ok(LoadOutcome::Search(list)) = self.search(query.trim(), false).await
+            && let Some(first) = list.first()
+            && let Some(id) = first.info().map(|i| i.identifier.clone())
+        {
+            return Some(id);
+        }
+        None
+    }
+
+    pub(crate) async fn get_lyrics(
+        &self,
+        id: &str,
+    ) -> Result<Option<crate::lyrics::AudioLyrics>, String> {
+        let session = self.anon_session().await?;
+        let url = format!(
+            "{PRIVATE_API_BASE}?method=song.getLyrics&input=3&api_version=1.0&api_token={}",
+            session.api_token
+        );
+        let res = self
+            .client
+            .post(&url)
+            .header("Cookie", &session.cookie_header)
+            .header("Content-Type", "application/json")
+            .json(&json!({ "sng_id": id }))
+            .send()
+            .await
+            .map_err(|e| format!("Deezer lyrics request failed: {e}"))?;
+        if !res.status().is_success() {
+            return Err(format!("Deezer lyrics returned HTTP {}", res.status()));
+        }
+        let val: Value =
+            res.json().await.map_err(|e| format!("invalid Deezer lyrics JSON: {e}"))?;
+        if val.get("error").is_some_and(|e| {
+            e.as_array().is_some_and(|a| !a.is_empty())
+                || e.as_object().is_some_and(|o| !o.is_empty())
+        }) {
+            return Ok(None);
+        }
+        let Some(results) = val.get("results").filter(|v| v.is_object()) else {
+            return Ok(None);
+        };
+        let text = clean_opt(results.get("LYRICS_TEXT").and_then(Value::as_str).map(str::to_owned));
+        let lines = results
+            .get("LYRICS_SYNC_JSON")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let line = item.get("line").and_then(Value::as_str)?.to_owned();
+                        let timestamp = item
+                            .get("milliseconds")
+                            .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
+                            .unwrap_or(0);
+                        let duration = item
+                            .get("duration")
+                            .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()));
+                        Some(crate::lyrics::LyricsLine {
+                            timestamp,
+                            duration,
+                            line,
+                            plugin: serde_json::Map::new(),
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .filter(|v| !v.is_empty());
+
+        if text.is_none() && lines.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(crate::lyrics::AudioLyrics {
+            source_name: String::from(SOURCE),
+            provider: Some(String::from("LyricFind")),
+            text,
+            lines,
+            plugin: serde_json::Map::new(),
+        }))
+    }
+
     async fn isrc(&self, code: &str, preview: bool) -> Result<LoadOutcome, String> {
         let Some(data) =
             self.get_json(&format!("/track/isrc:{}", encode_uri_component(code))).await?

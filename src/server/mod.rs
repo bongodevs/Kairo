@@ -57,9 +57,10 @@ impl AppState {
         let _ = rustls_rustcrypto::provider().install_default();
         config.validate()?;
         let codecs = TrackCodecs::new();
-        let sources = Arc::new(SourceRegistry::new(
+        let sources = Arc::new(SourceRegistry::new_with_lyrics(
             &config.kairo.sources,
             &config.sources,
+            &config.lyrics,
             config.kairo.voice_connect_timeout(),
         )?);
         let route_planner = RoutePlanner::build(config.kairo.ratelimit.as_ref())?.map(Arc::new);
@@ -115,6 +116,7 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v4/info", get(routes::info))
         .route("/v4/stats", get(routes::get_stats))
         .route("/v4/loadtracks", get(routes::loadtracks))
+        .route("/v4/lyrics", get(routes::load_lyrics))
         .route("/v4/decodetrack", get(routes::decodetrack))
         .route("/v4/decodetracks", post(routes::decodetracks))
         .route("/v4/sessions/{session_id}", patch(routes::update_session))
@@ -122,6 +124,10 @@ pub(crate) fn router(state: AppState) -> Router {
         .route(
             "/v4/sessions/{session_id}/players/{guild_id}",
             get(players::get_player).patch(players::update_player).delete(players::destroy_player),
+        )
+        .route(
+            "/v4/sessions/{session_id}/players/{guild_id}/track/lyrics",
+            get(players::get_player_lyrics),
         )
         .route("/v4/routeplanner/status", get(routes::routeplanner_status))
         .route("/v4/routeplanner/free/address", post(routes::routeplanner_free_address))

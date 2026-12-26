@@ -8,10 +8,14 @@ pub mod bandcamp;
 pub mod bilibili;
 pub mod config;
 pub mod deezer;
+pub mod flowerytts;
 pub mod gaana;
+pub mod getyarn;
 pub mod instagram;
 pub mod jiosaavn;
+pub mod lyrics;
 pub mod mixcloud;
+pub mod nico;
 pub mod pandora;
 pub mod qobuz;
 pub mod reddit;
@@ -37,23 +41,27 @@ mod probe;
 mod source;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use kairo_core::track::Track;
 use songbird::input::Input;
 
 pub use self::config::{
-    AudioSourcesConfig, NoOptions, ProviderConfig, SourceConfigError, SourcesConfig,
+    AudioSourcesConfig, LyricsConfig, NoOptions, ProviderConfig, SourceConfigError, SourcesConfig,
 };
+use self::lyrics::SourceLyricsHandles;
+pub use self::lyrics::{AudioLyrics, LyricsLine, LyricsRegistry};
 pub use self::source::{AudioSource, LoadOutcome, SourceContext};
 
 /// Registry managing all active `AudioSource` backends and their shared transport context.
 pub struct SourceRegistry {
     ctx: SourceContext,
     mirrors: Vec<String>,
-    sources: Vec<Box<dyn AudioSource>>,
+    sources: Vec<Arc<dyn AudioSource>>,
     by_name: HashMap<&'static str, usize>,
     known: Vec<&'static str>,
+    lyrics: LyricsRegistry,
 }
 
 impl SourceRegistry {
@@ -62,34 +70,73 @@ impl SourceRegistry {
         sources_config: &SourcesConfig,
         timeout: Duration,
     ) -> Result<Self, SourceConfigError> {
+        Self::new_with_lyrics(enabled, sources_config, &LyricsConfig::default(), timeout)
+    }
+
+    pub fn new_with_lyrics(
+        enabled: &AudioSourcesConfig,
+        sources_config: &SourcesConfig,
+        lyrics_config: &LyricsConfig,
+        timeout: Duration,
+    ) -> Result<Self, SourceConfigError> {
         let mut registry = Self {
             ctx: SourceContext::new(timeout),
             mirrors: sources_config.mirrors.clone(),
             sources: Vec::new(),
             by_name: HashMap::new(),
             known: Vec::new(),
+            lyrics: LyricsRegistry::default(),
         };
-        registry.register_sources(enabled, sources_config)?;
+        let handles = registry.register_sources(enabled, sources_config, lyrics_config)?;
+        registry.lyrics = LyricsRegistry::build(lyrics_config, handles, &registry.ctx);
         Ok(registry)
+    }
+
+    #[must_use]
+    pub fn lyrics(&self) -> &LyricsRegistry {
+        &self.lyrics
+    }
+
+    pub async fn load_lyrics(&self, track: &Track, skip_track_source: bool) -> Option<AudioLyrics> {
+        self.lyrics.load_lyrics(track, skip_track_source, &self.ctx).await
     }
 
     fn register_sources(
         &mut self,
         enabled: &AudioSourcesConfig,
         cfg: &SourcesConfig,
-    ) -> Result<(), SourceConfigError> {
+        lyrics_cfg: &LyricsConfig,
+    ) -> Result<SourceLyricsHandles, SourceConfigError> {
+        let spotify_src = (enabled.is_enabled("spotify") || lyrics_cfg.is_enabled("spotify"))
+            .then(|| spotify::build(cfg, &self.ctx))
+            .flatten()
+            .map(Arc::new);
+        let deezer_src = (enabled.is_enabled("deezer") || lyrics_cfg.is_enabled("deezer"))
+            .then(|| deezer::build(cfg, &self.ctx))
+            .flatten()
+            .map(Arc::new);
+        let yandex_src = (enabled.is_enabled("yandexmusic")
+            || lyrics_cfg.is_enabled("yandexmusic"))
+        .then(|| yandexmusic::build(cfg, &self.ctx))
+        .flatten()
+        .map(Arc::new);
+        let vk_src = (enabled.is_enabled("vkmusic") || lyrics_cfg.is_enabled("vkmusic"))
+            .then(|| vkmusic::build(cfg, &self.ctx))
+            .flatten()
+            .map(Arc::new);
+
         self.mount("youtube", enabled, |ctx| youtube::build(cfg, ctx))?;
         self.mount("jiosaavn", enabled, |ctx| jiosaavn::build(cfg, ctx))?;
-        self.mount("spotify", enabled, |ctx| Ok(spotify::build(cfg, ctx)))?;
+        self.mount_arc("spotify", enabled, spotify_src.clone());
         self.mount("applemusic", enabled, |ctx| applemusic::build(cfg, ctx))?;
-        self.mount("deezer", enabled, |ctx| Ok(deezer::build(cfg, ctx)))?;
+        self.mount_arc("deezer", enabled, deezer_src.clone());
         self.mount("tidal", enabled, |ctx| tidal::build(cfg, ctx))?;
         self.mount("pandora", enabled, |ctx| Ok(pandora::build(cfg, ctx)))?;
         self.mount("amazonmusic", enabled, |ctx| Ok(amazonmusic::build(cfg, ctx)))?;
         self.mount("soundcloud", enabled, |ctx| Ok(soundcloud::build(cfg, ctx)))?;
         self.mount("qobuz", enabled, |ctx| Ok(qobuz::build(cfg, ctx)))?;
-        self.mount("yandexmusic", enabled, |ctx| Ok(yandexmusic::build(cfg, ctx)))?;
-        self.mount("vkmusic", enabled, |ctx| Ok(vkmusic::build(cfg, ctx)))?;
+        self.mount_arc("yandexmusic", enabled, yandex_src.clone());
+        self.mount_arc("vkmusic", enabled, vk_src.clone());
         self.mount("bandcamp", enabled, |ctx| Ok(bandcamp::build(cfg, ctx)))?;
         self.mount("audiomack", enabled, |ctx| Ok(audiomack::build(cfg, ctx)))?;
         self.mount("audius", enabled, |ctx| Ok(audius::build(cfg, ctx)))?;
@@ -103,9 +150,17 @@ impl SourceRegistry {
         self.mount("vimeo", enabled, |ctx| Ok(vimeo::build(cfg, ctx)))?;
         self.mount("telegram", enabled, |ctx| Ok(telegram::build(cfg, ctx)))?;
         self.mount("gaana", enabled, |ctx| gaana::build(cfg, ctx))?;
+        self.mount("flowerytts", enabled, |ctx| Ok(flowerytts::build(cfg, ctx)))?;
+        self.mount("getyarn", enabled, |ctx| Ok(getyarn::build(cfg, ctx)))?;
+        self.mount("nico", enabled, |ctx| Ok(nico::build(cfg, ctx)))?;
         self.mount("local", enabled, |_| Ok(Some(local::LocalSource)))?;
         self.mount("http", enabled, |_| Ok(Some(http::HttpSource)))?;
-        Ok(())
+        Ok(SourceLyricsHandles {
+            spotify: spotify_src,
+            deezer: deezer_src,
+            yandexmusic: yandex_src,
+            vkmusic: vk_src,
+        })
     }
 
     fn mount<S: AudioSource + 'static>(
@@ -120,13 +175,33 @@ impl SourceRegistry {
         if enabled.is_enabled(name)
             && let Some(source) = build(&self.ctx)?
         {
-            self.register(Box::new(source));
+            self.register_arc(Arc::new(source));
         }
         Ok(())
     }
 
+    fn mount_arc<S: AudioSource + 'static>(
+        &mut self,
+        name: &'static str,
+        enabled: &AudioSourcesConfig,
+        source: Option<Arc<S>>,
+    ) {
+        if !self.known.contains(&name) {
+            self.known.push(name);
+        }
+        if enabled.is_enabled(name)
+            && let Some(src) = source
+        {
+            self.register_arc(src);
+        }
+    }
+
     /// Registers or replaces an `AudioSource`, placing catch-all fallbacks (`local`, `http`) last.
     pub fn register(&mut self, source: Box<dyn AudioSource>) {
+        self.register_arc(Arc::from(source));
+    }
+
+    fn register_arc(&mut self, source: Arc<dyn AudioSource>) {
         let name = source.name();
         if let Some(&idx) = self.by_name.get(name) {
             self.sources[idx] = source;

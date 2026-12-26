@@ -27,5 +27,5 @@ sha1 = "0.10"
 sha2 = "0.10"
 songbird = { path = "../songbird", default-features = false, features = ["driver", "rustls", "tungstenite", "all-codecs"] }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 tracing.workspace = true

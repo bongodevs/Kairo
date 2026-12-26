@@ -234,6 +234,35 @@ pub(crate) struct DecodeQuery {
     track: Option<String>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LyricsQuery {
+    track: String,
+    #[serde(default)]
+    skip_track_source: bool,
+}
+
+pub(crate) async fn load_lyrics(
+    State(state): State<AppState>,
+    ApiQuery(query): ApiQuery<LyricsQuery>,
+) -> Response {
+    let Ok(track) = decode_track(&query.track, &state.codecs) else {
+        return decode_failed();
+    };
+    lyrics_response(&state, &track, query.skip_track_source).await
+}
+
+pub(crate) async fn lyrics_response(
+    state: &AppState,
+    track: &Track,
+    skip_track_source: bool,
+) -> Response {
+    match state.sources.load_lyrics(track, skip_track_source).await {
+        Some(lyrics) => Json(lyrics).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    }
+}
+
 pub(crate) async fn decodetrack(
     State(state): State<AppState>,
     ApiQuery(query): ApiQuery<DecodeQuery>,

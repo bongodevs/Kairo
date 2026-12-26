@@ -5,7 +5,7 @@ use std::{fmt, fs, io};
 
 use kairo_filter::CrossfadeOptions;
 pub use kairo_sources::config::{
-    AudioSourcesConfig, SourceConfigError as ConfigValidationError, SourcesConfig,
+    AudioSourcesConfig, LyricsConfig, SourceConfigError as ConfigValidationError, SourcesConfig,
 };
 use serde::Deserialize;
 
@@ -21,6 +21,7 @@ pub struct Config {
     pub metrics: MetricsConfig,
     pub logging: LoggingConfig,
     pub sources: SourcesConfig,
+    pub lyrics: LyricsConfig,
     pub crossfade: CrossfadeConfig,
 }
 

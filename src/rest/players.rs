@@ -142,6 +142,33 @@ pub(crate) async fn destroy_player(
     StatusCode::NO_CONTENT.into_response()
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PlayerLyricsQuery {
+    #[serde(default)]
+    skip_track_source: bool,
+}
+
+pub(crate) async fn get_player_lyrics(
+    State(state): State<AppState>,
+    Path((session_id, guild_id)): Path<(String, String)>,
+    ApiQuery(query): ApiQuery<PlayerLyricsQuery>,
+) -> Response {
+    let Some(guild_id) = GuildId::parse(&guild_id) else {
+        return (StatusCode::BAD_REQUEST, "Invalid guildId").into_response();
+    };
+    if state.sessions.user_id(&session_id).is_none() {
+        return (StatusCode::NOT_FOUND, "Session not found").into_response();
+    }
+    let Some(player) = state.sessions.get_player(&session_id, guild_id) else {
+        return (StatusCode::NOT_FOUND, "Player not found").into_response();
+    };
+    let Some(track) = player.active_track() else {
+        return (StatusCode::NOT_FOUND, "No track playing").into_response();
+    };
+    super::routes::lyrics_response(&state, &track, query.skip_track_source).await
+}
+
 pub(crate) async fn update_player(
     State(state): State<AppState>,
     Path((session_id, guild_id_raw)): Path<(String, String)>,

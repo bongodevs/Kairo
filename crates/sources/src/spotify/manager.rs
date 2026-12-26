@@ -62,6 +62,111 @@ pub(crate) fn build(cfg: &SourcesConfig, ctx: &SourceContext) -> Option<SpotifyS
 }
 
 impl SpotifySource {
+    pub(crate) fn has_sp_dc(&self) -> bool {
+        self.sp_dc.is_some()
+    }
+
+    pub(crate) async fn find_track_id(
+        &self,
+        title: &str,
+        author: &str,
+        isrc: Option<&str>,
+    ) -> Option<String> {
+        if let Some(code) = isrc.map(str::trim).filter(|s| !s.is_empty())
+            && let Ok(LoadOutcome::Search(list)) = self.search(&format!("isrc:{code}"), false).await
+            && let Some(first) = list.first()
+            && let Some(id) = first.info().map(|i| i.identifier.clone())
+        {
+            return Some(id);
+        }
+        let query = format!("{title} {author}");
+        if let Ok(LoadOutcome::Search(list)) = self.search(query.trim(), false).await
+            && let Some(first) = list.first()
+            && let Some(id) = first.info().map(|i| i.identifier.clone())
+        {
+            return Some(id);
+        }
+        None
+    }
+
+    pub(crate) async fn get_lyrics(
+        &self,
+        id: &str,
+    ) -> Result<Option<crate::lyrics::AudioLyrics>, String> {
+        if self.sp_dc.is_none() {
+            return Ok(None);
+        }
+        let url = format!(
+            "https://spclient.wg.spotify.com/color-lyrics/v2/track/{id}?format=json&vocalRemoval=false"
+        );
+        for attempt in 0..2 {
+            let token = self.access_token().await?;
+            let res = self
+                .client
+                .get(&url)
+                .header("User-Agent", WEB_UA)
+                .header("App-Platform", "WebPlayer")
+                .header("Accept", "application/json")
+                .bearer_auth(token)
+                .send()
+                .await
+                .map_err(|e| format!("Spotify lyrics request failed: {e}"))?;
+            if res.status().as_u16() == 401 && attempt == 0 {
+                *self.token.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                continue;
+            }
+            if res.status().as_u16() == 404 {
+                return Ok(None);
+            }
+            if !res.status().is_success() {
+                return Err(format!("Spotify lyrics returned HTTP {}", res.status()));
+            }
+            let val: Value =
+                res.json().await.map_err(|e| format!("invalid Spotify lyrics JSON: {e}"))?;
+            let Some(lyrics_obj) = val.get("lyrics").filter(|v| v.is_object()) else {
+                return Ok(None);
+            };
+            let provider = lyrics_obj
+                .get("providerDisplayName")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("MusixMatch")
+                .to_owned();
+            let lines = lyrics_obj
+                .get("lines")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            let words = item.get("words").and_then(Value::as_str)?.to_owned();
+                            let ts = item
+                                .get("startTimeMs")
+                                .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
+                                .unwrap_or(0);
+                            Some(crate::lyrics::LyricsLine {
+                                timestamp: ts,
+                                duration: None,
+                                line: words,
+                                plugin: serde_json::Map::new(),
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .filter(|v| !v.is_empty());
+            if lines.is_none() {
+                return Ok(None);
+            }
+            return Ok(Some(crate::lyrics::AudioLyrics {
+                source_name: String::from(model::SOURCE),
+                provider: Some(provider),
+                text: None,
+                lines,
+                plugin: serde_json::Map::new(),
+            }));
+        }
+        Err(String::from("Spotify lyrics authentication failed"))
+    }
+
     async fn resolve(&self, identifier: &str) -> LoadOutcome {
         let Some(route) = router::route(identifier) else {
             return LoadOutcome::Empty;
