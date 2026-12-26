@@ -96,6 +96,62 @@ impl AudioSourcesConfig {
     }
 }
 
+/// `[lyrics]` configuration controlling provider enablement and fallback order.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LyricsConfig {
+    /// Priority order from highest to lowest when `skipTrackSource=true` or track-source misses.
+    pub sources: Vec<String>,
+    /// Per-provider enable flags (`[lyrics.providers]`). Missing entries default to `true`.
+    pub providers: BTreeMap<String, bool>,
+}
+
+impl Default for LyricsConfig {
+    fn default() -> Self {
+        Self {
+            sources: vec![
+                String::from("spotify"),
+                String::from("youtube"),
+                String::from("deezer"),
+                String::from("yandexmusic"),
+                String::from("vkmusic"),
+                String::from("lrclib"),
+            ],
+            providers: BTreeMap::new(),
+        }
+    }
+}
+
+impl LyricsConfig {
+    #[must_use]
+    pub fn is_enabled(&self, name: &str) -> bool {
+        let canonical = canonical_lyrics_name(name);
+        self.providers
+            .iter()
+            .find(|(k, _)| canonical_lyrics_name(k) == canonical)
+            .is_none_or(|(_, &v)| v)
+    }
+
+    #[must_use]
+    pub fn priority_index(&self, name: &str) -> usize {
+        let canonical = canonical_lyrics_name(name);
+        self.sources
+            .iter()
+            .position(|entry| canonical_lyrics_name(entry) == canonical)
+            .unwrap_or(usize::MAX)
+    }
+}
+
+#[must_use]
+pub fn canonical_lyrics_name(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "lrclib" | "lrc_lib" | "lrc-lib" => String::from("lrclib"),
+        "yandexmusic" | "yandex_music" | "yandex-music" => String::from("yandexmusic"),
+        "vkmusic" | "vk_music" | "vk-music" => String::from("vkmusic"),
+        other => other.to_owned(),
+    }
+}
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[error("{provider} config invalid: {reason}")]
 pub struct SourceConfigError {

@@ -71,6 +71,69 @@ impl YandexMusicSource {
         Ok(Some(val))
     }
 
+    pub(crate) async fn load_track_lyrics(
+        &self,
+        track: &Track,
+    ) -> Result<Option<crate::lyrics::AudioLyrics>, String> {
+        use base64::Engine as _;
+        use hmac::{Hmac, Mac};
+        use sha2::Sha256;
+
+        let Some(info) = track.info() else {
+            return Ok(None);
+        };
+        if info.source_name != SOURCE {
+            return Ok(None);
+        }
+        let ts_secs = crate::common::now_ms() / 1_000;
+        let msg = format!("{}{ts_secs}", info.identifier);
+        let mut mac = Hmac::<Sha256>::new_from_slice(b"p93jhgh689SBReK6ghtw62")
+            .map_err(|e| format!("Yandex HMAC key error: {e}"))?;
+        mac.update(msg.as_bytes());
+        let sig = base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
+        let path = format!(
+            "/tracks/{}/lyrics?format=LRC&timeStamp={ts_secs}&sign={}",
+            info.identifier,
+            encode_uri_component(&sig)
+        );
+        let Some(data) = self.get_json(&path).await? else {
+            return Ok(None);
+        };
+        let Some(result) = data.get("result").filter(|v| v.is_object()) else {
+            return Ok(None);
+        };
+        let Some(download_url) = result.get("downloadUrl").and_then(Value::as_str) else {
+            return Ok(None);
+        };
+        let provider = result
+            .pointer("/major/name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let lrc_text = self
+            .client
+            .get(download_url)
+            .header("User-Agent", API_UA)
+            .send()
+            .await
+            .map_err(|e| format!("Yandex LRC download failed: {e}"))?
+            .text()
+            .await
+            .map_err(|e| format!("Yandex LRC body error: {e}"))?;
+        let duration_ms = info.length.map(kairo_core::Millis::get);
+        let (text, lines) = crate::lyrics::parse_lrc_lines(&lrc_text, duration_ms, true, true);
+        if lines.is_empty() && text.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(crate::lyrics::AudioLyrics {
+            source_name: String::from(SOURCE),
+            provider,
+            text,
+            lines: (!lines.is_empty()).then_some(lines),
+            plugin: serde_json::Map::new(),
+        }))
+    }
+
     async fn search(&self, query: &str) -> Result<LoadOutcome, String> {
         let path = format!("/search?text={}&type=track&page=0", encode_uri_component(query));
         let Some(data) = self.get_json(&path).await? else {

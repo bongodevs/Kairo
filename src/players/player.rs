@@ -86,6 +86,10 @@ impl GuildPlayer {
         locked(&self.current).is_some()
     }
 
+    pub(crate) fn active_track(&self) -> Option<Track> {
+        locked(&self.current).as_ref().map(|c| c.track.make_clone())
+    }
+
     pub(super) fn master_volume_gain(&self) -> f32 {
         f32::from(self.volume.load(Ordering::Acquire)) / 100.0
     }

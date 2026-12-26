@@ -224,6 +224,37 @@ enabled = true
 [sources.telegram]
 enabled = true
 
+# Flowery TTS source (`ftts://<text>?voice=...&translate=...&silence=...&speed=...&audio_format=...`).
+[sources.flowerytts]
+enabled = true
+# voice = "Salli"
+translate = false
+silence = 0
+speed = 1.0
+audioFormat = "mp3"
+
+# Getyarn source (`getyarn.io/yarn-clip/<id>`), short video/audio clips.
+[sources.getyarn]
+enabled = true
+
+# Niconico source (`nicovideo.jp/watch/<id>`, `nico.ms/<id>`), DOMAND HLS or DMC streams.
+[sources.nico]
+enabled = true
+# email = ""
+# password = ""
+
+# Lyrics resolution order and provider toggles (LavaLyrics / LavaSrc compatible).
+[lyrics]
+sources = ["spotify", "youtube", "deezer", "yandexmusic", "vkmusic", "lrclib"]
+
+[lyrics.providers]
+lrclib = true
+deezer = true
+youtube = true
+spotify = true
+yandexmusic = true
+vkmusic = true
+
 # Outbound proxy for the generic HTTP source. A blank `proxyHost` disables it.
 # [kairo.httpConfig]
 # proxyHost = "localhost"

@@ -65,6 +65,75 @@ impl VkMusicSource {
         Ok(val)
     }
 
+    pub(crate) async fn load_track_lyrics(
+        &self,
+        track: &Track,
+    ) -> Result<Option<crate::lyrics::AudioLyrics>, String> {
+        let Some(info) = track.info() else {
+            return Ok(None);
+        };
+        if info.source_name != SOURCE {
+            return Ok(None);
+        }
+        let val =
+            self.api_get("audio.getLyrics", &format!("&audio_id={}", info.identifier)).await?;
+        let Some(lyrics_obj) = val.pointer("/response/lyrics").filter(|v| v.is_object()) else {
+            return Ok(None);
+        };
+        if let Some(timestamps) = lyrics_obj.get("timestamps").and_then(Value::as_array)
+            && !timestamps.is_empty()
+        {
+            let mut text_parts = Vec::with_capacity(timestamps.len());
+            let mut lines = Vec::with_capacity(timestamps.len());
+            for item in timestamps {
+                let begin = item.get("begin").and_then(Value::as_u64).unwrap_or(0);
+                let end = item.get("end").and_then(Value::as_u64).unwrap_or(begin);
+                let line_text = item.get("line").and_then(Value::as_str).unwrap_or("").to_owned();
+                text_parts.push(line_text.clone());
+                lines.push(crate::lyrics::LyricsLine {
+                    timestamp: begin,
+                    duration: Some(end.saturating_sub(begin)),
+                    line: line_text,
+                    plugin: serde_json::Map::new(),
+                });
+            }
+            return Ok(Some(crate::lyrics::AudioLyrics {
+                source_name: String::from(SOURCE),
+                provider: Some(String::from("LyricFind")),
+                text: Some(text_parts.join(" ")),
+                lines: Some(lines),
+                plugin: serde_json::Map::new(),
+            }));
+        }
+        if let Some(raw_lines) = lyrics_obj.get("text").and_then(Value::as_array)
+            && !raw_lines.is_empty()
+        {
+            let mut text_parts = Vec::new();
+            let mut lines = Vec::new();
+            for item in raw_lines {
+                if let Some(line_text) = item.as_str().filter(|s| !s.is_empty()) {
+                    text_parts.push(line_text.to_owned());
+                    lines.push(crate::lyrics::LyricsLine {
+                        timestamp: 0,
+                        duration: Some(0),
+                        line: line_text.to_owned(),
+                        plugin: serde_json::Map::new(),
+                    });
+                }
+            }
+            if !lines.is_empty() {
+                return Ok(Some(crate::lyrics::AudioLyrics {
+                    source_name: String::from(SOURCE),
+                    provider: Some(String::from("LyricFind")),
+                    text: Some(text_parts.join(" ")),
+                    lines: Some(lines),
+                    plugin: serde_json::Map::new(),
+                }));
+            }
+        }
+        Ok(None)
+    }
+
     async fn search(&self, query: &str) -> Result<LoadOutcome, String> {
         let val = self
             .api_get("audio.search", &format!("&q={}&sort=2", encode_uri_component(query)))
