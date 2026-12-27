@@ -68,14 +68,6 @@ impl SourceRegistry {
     pub fn new(
         enabled: &AudioSourcesConfig,
         sources_config: &SourcesConfig,
-        timeout: Duration,
-    ) -> Result<Self, SourceConfigError> {
-        Self::new_with_lyrics(enabled, sources_config, &LyricsConfig::default(), timeout)
-    }
-
-    pub fn new_with_lyrics(
-        enabled: &AudioSourcesConfig,
-        sources_config: &SourcesConfig,
         lyrics_config: &LyricsConfig,
         timeout: Duration,
     ) -> Result<Self, SourceConfigError> {

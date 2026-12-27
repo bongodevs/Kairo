@@ -58,7 +58,7 @@ impl AppState {
         let _ = rustls_rustcrypto::provider().install_default();
         config.validate()?;
         let codecs = TrackCodecs::new();
-        let sources = Arc::new(SourceRegistry::new_with_lyrics(
+        let sources = Arc::new(SourceRegistry::new(
             &config.kairo.sources,
             &config.sources,
             &config.lyrics,
