@@ -8,7 +8,7 @@ use kairo_core::filters::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-const FILTER_NAMES: [&str; 14] = [
+pub(crate) const FILTER_NAMES: [&str; 14] = [
     "volume",
     "equalizer",
     "karaoke",
@@ -24,6 +24,32 @@ const FILTER_NAMES: [&str; 14] = [
     "normalization",
     "echo",
 ];
+
+pub(crate) fn active_filter_mask(f: &Filters) -> u16 {
+    let flags = [
+        (f.volume - 1.0).abs() > f32::EPSILON,
+        f.equalizer.is_enabled(),
+        f.karaoke.is_some_and(KaraokeConfig::is_enabled),
+        f.timescale.is_some_and(TimescaleConfig::is_enabled),
+        f.tremolo.is_some_and(TremoloConfig::is_enabled),
+        f.vibrato.is_some_and(VibratoConfig::is_enabled),
+        f.distortion.is_some_and(DistortionConfig::is_enabled),
+        f.rotation.is_some_and(RotationConfig::is_enabled),
+        f.channel_mix.is_some_and(ChannelMixConfig::is_enabled),
+        f.low_pass.is_some_and(LowPassConfig::is_enabled),
+        f.high_pass.is_some_and(PassConfig::is_enabled),
+        f.cutoff_low_pass.is_some_and(PassConfig::is_enabled),
+        f.normalization.is_some_and(NormalizationConfig::is_enabled),
+        f.echo.is_some_and(EchoConfig::is_enabled),
+    ];
+    let mut mask = 0u16;
+    for (idx, active) in flags.into_iter().enumerate() {
+        if active {
+            mask |= 1 << idx;
+        }
+    }
+    mask
+}
 
 const ALL_ENABLED: u16 = (1 << FILTER_NAMES.len()) - 1;
 

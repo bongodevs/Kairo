@@ -117,6 +117,7 @@ impl EventHandler for DriverDisconnectHandler {
         player.mark_disconnected();
         if let EventContext::DriverDisconnect(data) = ctx {
             let (code, reason, by_remote) = disconnect_details(data.reason);
+            player.runtime.metrics.record_voice_disconnect(code, by_remote);
             let msg = json!({
                 "op": "event",
                 "type": "WebSocketClosedEvent",
@@ -188,6 +189,8 @@ pub(crate) fn encode_player_update(
 
 impl GuildPlayer {
     pub(super) async fn emit_track_start(&self, track: &Track, pos_ms: u64) {
+        let source = track.info().map_or("unknown", |i| i.source_name.as_str());
+        self.runtime.metrics.record_track_start(source);
         let snapshot = track.snapshot(Millis::new(pos_ms));
         if let Ok(wire_track) = encode_snapshot(&snapshot, self.codecs()) {
             let msg = json!({
@@ -202,6 +205,7 @@ impl GuildPlayer {
     }
 
     pub(super) async fn emit_track_end(&self, track: &Track, reason: &'static str) {
+        self.runtime.metrics.record_track_end(reason);
         let snap = track.snapshot(track.initial_position());
         if let Ok(wire_track) = encode_snapshot(&snap, self.codecs()) {
             let msg = json!({
@@ -217,6 +221,8 @@ impl GuildPlayer {
     }
 
     pub(super) async fn emit_track_exception(&self, track: &Track, message: &str) {
+        let source = track.info().map_or("unknown", |i| i.source_name.as_str());
+        self.runtime.metrics.record_track_exception(source);
         let snap = track.snapshot(track.initial_position());
         if let Ok(wire_track) = encode_snapshot(&snap, self.codecs()) {
             let payload = json!({
@@ -236,6 +242,8 @@ impl GuildPlayer {
     }
 
     pub(super) async fn emit_track_stuck(&self, track: &Track, pos_ms: u64, threshold_ms: u64) {
+        let source = track.info().map_or("unknown", |i| i.source_name.as_str());
+        self.runtime.metrics.record_track_stuck(source);
         let snap = track.snapshot(Millis::new(pos_ms));
         if let Ok(wire_track) = encode_snapshot(&snap, self.codecs()) {
             let payload = json!({
@@ -270,6 +278,7 @@ mod tests {
     use crate::players::settings::PlayerRuntime;
     use crate::players::transition::{ActiveTrack, StuckState};
     use crate::server::session::{SessionSink, SessionStore, UpdateQueue};
+    use crate::telemetry::metrics::AppMetrics;
 
     #[tokio::test]
     async fn track_stuck_fires_once_after_arming_and_leaves_track_active() {
@@ -294,6 +303,7 @@ mod tests {
             sources,
             codecs: Arc::new(TrackCodecs::new()),
             sessions,
+            metrics: Arc::new(AppMetrics::default()),
             scheduler: Scheduler::default(),
             session_id: String::from("s1"),
             bitrate: Bitrate::Bits(128_000),
@@ -395,6 +405,7 @@ mod tests {
                 sources: Arc::clone(&sources),
                 codecs: Arc::new(TrackCodecs::new()),
                 sessions: Arc::clone(&sessions),
+                metrics: Arc::new(AppMetrics::default()),
                 scheduler: shared_scheduler.clone(),
                 session_id: sid,
                 bitrate: Bitrate::Bits(128_000),

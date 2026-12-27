@@ -1,19 +1,17 @@
-use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
-use sysinfo::{Pid, ProcessRefreshKind, RefreshKind, System};
+use sysinfo::{MemoryRefreshKind, Pid, ProcessRefreshKind, RefreshKind, System};
 use tracing::Level;
 use tracing_subscriber::Layer;
 
 use crate::server::AppState;
-use crate::utils::{locked, now_millis};
+use crate::utils::locked;
 
-static LOG_COUNTERS: LogCounters = LogCounters::new();
+pub(crate) static LOG_COUNTERS: LogCounters = LogCounters::new();
 
-struct LogCounters {
+pub(crate) struct LogCounters {
     trace: AtomicU64,
     debug: AtomicU64,
     info: AtomicU64,
@@ -43,7 +41,7 @@ impl LogCounters {
         counter.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn snapshot(&self) -> [(&'static str, u64); 5] {
+    pub(crate) fn snapshot(&self) -> [(&'static str, u64); 5] {
         [
             ("trace", self.trace.load(Ordering::Relaxed)),
             ("debug", self.debug.load(Ordering::Relaxed)),
@@ -67,23 +65,13 @@ impl<S: tracing::Subscriber> Layer<S> for CountingLayer {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct SearchMetrics {
-    counts: Mutex<BTreeMap<(String, &'static str), u64>>,
-}
-
-impl SearchMetrics {
-    pub(crate) fn record_load(&self, source: &str, result: &'static str) {
-        let mut counts = locked(&self.counts);
-        *counts.entry((source.to_owned(), result)).or_insert(0) += 1;
-    }
-
-    fn snapshot(&self) -> Vec<(String, &'static str, u64)> {
-        locked(&self.counts)
-            .iter()
-            .map(|((source, result), count)| (source.clone(), *result, *count))
-            .collect()
-    }
+pub(crate) struct SystemSample {
+    pub(crate) system_load: f64,
+    pub(crate) process_load: f64,
+    pub(crate) memory: MemoryStats,
+    pub(crate) system_total_bytes: u64,
+    pub(crate) system_used_bytes: u64,
+    pub(crate) open_fds: u64,
 }
 
 pub(crate) struct CpuSampler {
@@ -99,7 +87,9 @@ impl Default for CpuSampler {
 impl CpuSampler {
     pub(crate) fn new() -> Self {
         let system = System::new_with_specifics(
-            RefreshKind::nothing().with_processes(ProcessRefreshKind::everything()),
+            RefreshKind::nothing()
+                .with_memory(MemoryRefreshKind::everything())
+                .with_processes(ProcessRefreshKind::everything()),
         )
         .ok()
         .map(|mut s| {
@@ -109,10 +99,17 @@ impl CpuSampler {
         Self { system: Mutex::new(system) }
     }
 
-    pub(crate) fn sample(&self, cores: u32) -> (f64, f64, MemoryStats) {
+    pub(crate) fn sample_detailed(&self, cores: u32) -> SystemSample {
         let mut guard = locked(&self.system);
         let Some(system) = guard.as_mut() else {
-            return (0.0, 0.0, MemoryStats { free: 0, used: 0, allocated: 0, reservable: 0 });
+            return SystemSample {
+                system_load: 0.0,
+                process_load: 0.0,
+                memory: MemoryStats { free: 0, used: 0, allocated: 0, reservable: 0 },
+                system_total_bytes: 0,
+                system_used_bytes: 0,
+                open_fds: 0,
+            };
         };
         system.refresh_memory();
         let pid = Pid::from_u32(std::process::id());
@@ -123,12 +120,12 @@ impl CpuSampler {
         );
         system.refresh_cpu_usage();
 
-        let system_load = f64::from(system.global_cpu_usage()) / 100.0;
-        let process_load = system
-            .process(pid)
-            .map_or(0.0, |p| f64::from(p.cpu_usage()) / (100.0 * f64::from(cores.max(1))));
-
+        let system_load = (f64::from(system.global_cpu_usage()) / 100.0).clamp(0.0, 1.0);
         let process = system.process(pid);
+        let process_load = process
+            .map_or(0.0, |p| f64::from(p.cpu_usage()) / (100.0 * f64::from(cores.max(1))))
+            .clamp(0.0, 1.0);
+
         let used = process.map_or(0, sysinfo::Process::memory);
         let reservable = process
             .and_then(sysinfo::Process::cgroup_limits)
@@ -139,8 +136,32 @@ impl CpuSampler {
             allocated: used,
             reservable,
         };
-        (system_load.clamp(0.0, 1.0), process_load.clamp(0.0, 1.0), mem)
+        SystemSample {
+            system_load,
+            process_load,
+            memory: mem,
+            system_total_bytes: system.total_memory(),
+            system_used_bytes: system.used_memory(),
+            open_fds: proc_fd_count(),
+        }
     }
+
+    pub(crate) fn sample(&self, cores: u32) -> (f64, f64, MemoryStats) {
+        let s = self.sample_detailed(cores);
+        (s.system_load, s.process_load, s.memory)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn proc_fd_count() -> u64 {
+    std::fs::read_dir("/proc/self/fd")
+        .map(|entries| u64::try_from(entries.count()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn proc_fd_count() -> u64 {
+    0
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -183,8 +204,14 @@ pub(crate) fn collect_stats(state: &AppState, include_frame_stats: bool) -> Stat
     let (players, playing_players) = state.sessions.player_totals();
     let (system_load, lavalink_load, memory) = state.cpu.sample(state.cores);
     let uptime = u64::try_from(state.start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let frame_stats =
-        include_frame_stats.then_some(FrameStatsPayload { sent: 0, nulled: 0, deficit: 0 });
+    let frame_stats = if include_frame_stats {
+        state
+            .metrics
+            .frame_window_snapshot(playing_players)
+            .map(|(sent, nulled, deficit)| FrameStatsPayload { sent, nulled, deficit })
+    } else {
+        None
+    };
     StatsPayload {
         players,
         playing_players,
@@ -206,31 +233,7 @@ pub(crate) fn stats_ws_message(state: &AppState) -> Option<String> {
     serde_json::to_string(&WsStats { op: "stats", stats: &stats }).ok()
 }
 
-pub(crate) fn render_prometheus(state: &AppState) -> String {
-    let stats = collect_stats(state, false);
-    let mut out = String::with_capacity(1024);
-    for (name, kind, val) in [
-        ("kairo_players", "gauge", format!("{}", stats.players)),
-        ("kairo_playing_players", "gauge", format!("{}", stats.playing_players)),
-        ("kairo_uptime_millis", "counter", format!("{}", stats.uptime)),
-        ("kairo_memory_used_bytes", "gauge", format!("{}", stats.memory.used)),
-        ("kairo_cpu_system_load", "gauge", format!("{:.6}", stats.cpu.system_load)),
-        ("kairo_cpu_process_load", "gauge", format!("{:.6}", stats.cpu.lavalink_load)),
-    ] {
-        let _ = writeln!(out, "# TYPE {name} {kind}\n{name} {val}");
-    }
-    for (level, count) in LOG_COUNTERS.snapshot() {
-        let _ = writeln!(out, "kairo_log_events_total{{level=\"{level}\"}} {count}");
-    }
-    for (source, result, count) in state.search_metrics.snapshot() {
-        let _ = writeln!(
-            out,
-            "kairo_loadtracks_total{{source=\"{source}\",result=\"{result}\"}} {count}"
-        );
-    }
-    let _ = writeln!(out, "kairo_scraped_timestamp_ms {}", now_millis());
-    out
-}
+pub(crate) use super::prometheus::render_prometheus;
 
 #[cfg(test)]
 mod tests {

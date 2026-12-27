@@ -226,6 +226,7 @@ pub(crate) async fn update_player(
         sources: state.sources.clone(),
         codecs: state.codecs.clone(),
         sessions: state.sessions.clone(),
+        metrics: state.metrics.clone(),
         scheduler: state.scheduler.clone(),
         session_id: session_id.clone(),
         bitrate: state.opus_bitrate,

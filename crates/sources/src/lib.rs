@@ -224,6 +224,11 @@ impl SourceRegistry {
         self.sources.iter().map(|source| source.name().to_owned()).collect()
     }
 
+    #[must_use]
+    pub fn source_for_identifier(&self, identifier: &str) -> Option<&'static str> {
+        self.sources.iter().find(|s| s.can_handle(identifier)).map(|s| s.name())
+    }
+
     pub async fn load(&self, identifier: &str) -> LoadOutcome {
         for source in &self.sources {
             if source.can_handle(identifier) {

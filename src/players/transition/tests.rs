@@ -17,6 +17,7 @@ use super::*;
 use crate::players::GuildId;
 use crate::players::settings::PlayerRuntime;
 use crate::server::session::{SessionSink, SessionStore, UpdateQueue};
+use crate::telemetry::metrics::AppMetrics;
 
 fn make_track(id: &str) -> Track {
     TrackBuilder::new(
@@ -60,6 +61,7 @@ async fn test_player() -> (Arc<GuildPlayer>, mpsc::Receiver<String>) {
         sources,
         codecs: Arc::new(TrackCodecs::new()),
         sessions,
+        metrics: Arc::new(AppMetrics::default()),
         scheduler: Scheduler::default(),
         session_id: String::from("s1"),
         bitrate: Bitrate::Bits(128_000),

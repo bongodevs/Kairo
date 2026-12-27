@@ -13,6 +13,7 @@ use songbird::driver::{Bitrate, Scheduler};
 use std::sync::Arc;
 
 use crate::server::SessionStore;
+use crate::telemetry::metrics::AppMetrics;
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +29,7 @@ pub(crate) struct PlayerRuntime {
     pub(crate) sources: Arc<SourceRegistry>,
     pub(crate) codecs: Arc<TrackCodecs>,
     pub(crate) sessions: Arc<SessionStore>,
+    pub(crate) metrics: Arc<AppMetrics>,
     pub(crate) scheduler: Scheduler,
     pub(crate) session_id: String,
     pub(crate) bitrate: Bitrate,

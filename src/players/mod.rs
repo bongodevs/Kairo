@@ -67,6 +67,13 @@ impl PlayerRegistry {
         locked(&self.entries).values().cloned().collect()
     }
 
+    pub(crate) fn for_each(&self, mut f: impl FnMut(&GuildPlayer)) {
+        let entries = locked(&self.entries);
+        for player in entries.values() {
+            f(player);
+        }
+    }
+
     pub(crate) fn counts(&self) -> (u32, u32) {
         let entries = locked(&self.entries);
         let total = u32::try_from(entries.len()).unwrap_or(u32::MAX);

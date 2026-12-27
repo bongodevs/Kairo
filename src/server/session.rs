@@ -198,6 +198,26 @@ impl SessionStore {
         locked(&self.inner).open.values().flat_map(|s| s.registry.list()).collect()
     }
 
+    pub(crate) fn visit_players(&self, mut f: impl FnMut(&GuildPlayer)) {
+        let registries: Vec<Arc<PlayerRegistry>> = {
+            let sessions = locked(&self.inner);
+            sessions
+                .open
+                .values()
+                .chain(sessions.paused.values().map(|p| &p.session))
+                .map(|s| Arc::clone(&s.registry))
+                .collect()
+        };
+        for registry in registries {
+            registry.for_each(&mut f);
+        }
+    }
+
+    pub(crate) fn session_counts(&self) -> (usize, usize) {
+        let sessions = locked(&self.inner);
+        (sessions.open.len(), sessions.paused.len())
+    }
+
     pub(crate) fn get_player(
         &self,
         session_id: &str,

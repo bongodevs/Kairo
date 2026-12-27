@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
-use axum::extract::{ConnectInfo, FromRequest, FromRequestParts, Request, State};
+use axum::extract::{ConnectInfo, FromRequest, FromRequestParts, MatchedPath, Request, State};
 use axum::http::header::{AUTHORIZATION, HeaderName};
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode};
@@ -17,6 +17,7 @@ use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 
 use crate::server::AppState;
+use crate::telemetry::metrics::intern_route;
 
 pub(crate) fn authorize_secret(provided: Option<&str>, expected: Option<&str>) -> bool {
     match (provided, expected) {
@@ -54,23 +55,20 @@ pub(crate) async fn request_log_middleware(
     req: Request,
     next: Next,
 ) -> Response {
-    if !state.request_log.enabled {
-        return next.run(req).await;
-    }
     let method = req.method().clone();
-    let path = req.uri().path().to_owned();
-    let query = state
-        .request_log
-        .include_query_string
+    let route = intern_route(
+        req.extensions().get::<MatchedPath>().map_or("unmatched", MatchedPath::as_str),
+    );
+    let log_enabled = state.request_log.enabled;
+    let path = if log_enabled { req.uri().path().to_owned() } else { String::new() };
+    let query = (log_enabled && state.request_log.include_query_string)
         .then(|| req.uri().query().map(str::to_owned))
         .flatten();
-    let remote = state
-        .request_log
-        .include_client_info
+    let remote = (log_enabled && state.request_log.include_client_info)
         .then(|| req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.to_string()))
         .flatten();
 
-    if state.request_log.before_request {
+    if log_enabled && state.request_log.before_request {
         tracing::info!(
             %method,
             %path,
@@ -81,16 +79,19 @@ pub(crate) async fn request_log_middleware(
     }
     let started = Instant::now();
     let response = next.run(req).await;
-    let elapsed_ms = started.elapsed().as_millis();
-    tracing::info!(
-        %method,
-        %path,
-        query = query.as_deref(),
-        remote = remote.as_deref(),
-        status = response.status().as_u16(),
-        elapsed_ms,
-        "http request completed"
-    );
+    state.metrics.record_http(route, response.status().as_u16());
+    if log_enabled {
+        let elapsed_ms = started.elapsed().as_millis();
+        tracing::info!(
+            %method,
+            %path,
+            query = query.as_deref(),
+            remote = remote.as_deref(),
+            status = response.status().as_u16(),
+            elapsed_ms,
+            "http request completed"
+        );
+    }
     response
 }
 

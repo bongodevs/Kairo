@@ -19,8 +19,10 @@ use super::events::{
     DriverDisconnectHandler, TrackEndHandler, TrackErrorHandler, TrackWatchHandler,
     encode_player_update,
 };
+use super::filters::active_filter_mask;
 pub(crate) use super::settings::{CrossfadeSettings, PlayerRuntime, PlayerSnapshot, VoiceState};
 use super::transition::{ActiveTrack, FadeState, PreparedNext, StuckState, TrackInit};
+use crate::telemetry::metrics::{TelemetrySummary, intern_source, voice_region};
 use crate::utils::locked;
 
 pub(crate) struct GuildPlayer {
@@ -70,8 +72,72 @@ impl GuildPlayer {
         })
     }
 
-    pub(crate) const fn guild_id(&self) -> GuildId {
+    pub(crate) fn guild_id(&self) -> GuildId {
         self.guild_id
+    }
+
+    pub(crate) fn summarize_telemetry(&self, out: &mut TelemetrySummary) {
+        let paused_flag = self.paused.load(Ordering::Acquire);
+        let (has_track, playing, src) = {
+            let current = locked(&self.current);
+            let src = current
+                .as_ref()
+                .and_then(|c| c.track.info())
+                .map(|i| intern_source(&i.source_name));
+            (current.is_some(), current.is_some() && !paused_flag, src)
+        };
+        if has_track && paused_flag {
+            out.paused += 1;
+        } else if !has_track {
+            out.idle += 1;
+        }
+        if playing && let Some(src) = src {
+            *out.playing_by_source.entry(src).or_insert(0) += 1;
+        }
+
+        let mask = active_filter_mask(&locked(&self.filters));
+        if mask != 0 {
+            out.filtered += 1;
+            for (idx, slot) in out.filter_counts.iter_mut().enumerate() {
+                if mask & (1 << idx) != 0 {
+                    *slot += 1;
+                }
+            }
+        }
+        if self.effective_crossfade_options().is_some() {
+            out.crossfade += 1;
+        }
+
+        let driver_stats = locked(&self.driver).as_ref().map(Driver::stats).unwrap_or_default();
+        out.reconnects = out.reconnects.saturating_add(driver_stats.reconnects);
+        out.missed_heartbeats =
+            out.missed_heartbeats.saturating_add(driver_stats.missed_heartbeats);
+        out.dave_transitions = out.dave_transitions.saturating_add(driver_stats.dave_transitions);
+
+        if !self.connected.load(Ordering::Acquire) {
+            return;
+        }
+        out.connected += 1;
+        let region_key = {
+            let voice = locked(&self.voice);
+            if voice.endpoint.is_empty() {
+                String::from("none")
+            } else {
+                voice_region(&voice.endpoint).to_ascii_lowercase()
+            }
+        };
+        *out.by_dave.entry(driver_stats.dave_version).or_insert(0) += 1;
+        *out.by_crypto.entry(driver_stats.crypto_mode.unwrap_or("unknown")).or_insert(0) += 1;
+        if driver_stats.ping_ms >= 0 {
+            out.ping_sum = out.ping_sum.saturating_add(driver_stats.ping_ms);
+            out.ping_count += 1;
+            out.ping_min = out.ping_min.min(driver_stats.ping_ms);
+            out.ping_max = out.ping_max.max(driver_stats.ping_ms);
+            let entry = out.region_pings.entry(region_key.clone()).or_insert((0, 0));
+            entry.0 = entry.0.saturating_add(driver_stats.ping_ms);
+            entry.1 += 1;
+        }
+        *out.by_region.entry(region_key).or_insert(0) += 1;
     }
 
     pub(crate) fn codecs(&self) -> &TrackCodecs {
@@ -263,6 +329,7 @@ impl GuildPlayer {
             return Err(String::from("guildId must be non-zero"));
         };
 
+        let endpoint = voice.endpoint.clone();
         let connect_fut = self.with_driver(|driver| {
             let info = ConnectionInfo {
                 channel_id: ChannelId(channel),
@@ -274,7 +341,9 @@ impl GuildPlayer {
             };
             driver.connect(info)
         });
-        connect_fut.await.map_err(|e| e.to_string())?;
+        let res = connect_fut.await;
+        self.runtime.metrics.record_voice_connect(&endpoint, res.is_ok());
+        res.map_err(|e| e.to_string())?;
         self.connected.store(true, Ordering::Release);
         *locked(&self.voice) = voice;
         Ok(true)
@@ -515,6 +584,7 @@ impl GuildPlayer {
             )
         };
         if let Some(handle) = handle {
+            self.runtime.metrics.record_seek();
             let _ = handle.set_volume(self.master_volume_gain());
             handle
                 .seek_async(Duration::from_millis(position_ms))
@@ -561,6 +631,12 @@ impl GuildPlayer {
             let _ = active.handle.stop();
         }
         if let Some(mut driver) = locked(&self.driver).take() {
+            let stats = driver.stats();
+            self.runtime.metrics.retire_driver_counters(
+                stats.reconnects,
+                stats.missed_heartbeats,
+                stats.dave_transitions,
+            );
             driver.stop();
             driver.leave();
         }
