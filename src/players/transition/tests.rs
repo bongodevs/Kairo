@@ -6,7 +6,7 @@ use kairo_core::track::codec::TrackCodecs;
 use kairo_core::track::{TrackBuilder, TrackInfo};
 use kairo_core::{Millis, SourceReference};
 use kairo_filter::CrossfadeOptions;
-use kairo_sources::{AudioSourcesConfig, SourceRegistry, SourcesConfig};
+use kairo_sources::{AudioSourcesConfig, LyricsConfig, SourceRegistry, SourcesConfig};
 use serde_json::Value;
 use songbird::driver::{Bitrate, Scheduler};
 use songbird::input::Input;
@@ -47,6 +47,7 @@ async fn test_player() -> (Arc<GuildPlayer>, mpsc::Receiver<String>) {
         SourceRegistry::new(
             &AudioSourcesConfig::default(),
             &SourcesConfig::default(),
+            &LyricsConfig::default(),
             Duration::from_secs(5),
         )
         .unwrap(),
