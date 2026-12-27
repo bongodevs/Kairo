@@ -113,6 +113,7 @@ pub(crate) async fn websocket(
     if !state.sessions.attach_sink(&session_id, sink) {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
+    state.metrics.record_ws_connect(resumed);
 
     let mut response = ws.on_upgrade(move |socket| {
         run_socket(socket, state, session_id, resumed, rx, updates, cancel_rx)
@@ -287,6 +288,7 @@ async fn run_socket(
 }
 
 async fn cleanup_session(state: &AppState, session_id: &str, unsent: Vec<String>) {
+    state.metrics.record_ws_disconnect();
     if let Some(closed) = state.sessions.close_or_pause(session_id, unsent) {
         closed.shutdown().await;
     }

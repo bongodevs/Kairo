@@ -24,7 +24,8 @@ use crate::config::{Config, RequestLoggingConfig};
 use crate::players::{FilterPolicy, build_scheduler};
 use crate::rest::error::error_middleware;
 use crate::rest::{api_version_header, auth_middleware, players, request_log_middleware, routes};
-use crate::telemetry::stats::{CpuSampler, SearchMetrics};
+use crate::telemetry::metrics::AppMetrics;
+use crate::telemetry::stats::CpuSampler;
 
 const MAX_REQUEST_BODY: usize = 2 * 1024 * 1024;
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
@@ -48,7 +49,7 @@ pub(crate) struct AppState {
     pub(crate) scheduler: Scheduler,
     pub(crate) route_planner: Option<Arc<RoutePlanner>>,
     pub(crate) metrics_endpoint: Option<String>,
-    pub(crate) search_metrics: Arc<SearchMetrics>,
+    pub(crate) metrics: Arc<AppMetrics>,
     pub(crate) request_log: RequestLoggingConfig,
 }
 
@@ -100,7 +101,7 @@ impl AppState {
             scheduler: build_scheduler(),
             route_planner,
             metrics_endpoint,
-            search_metrics: Arc::new(SearchMetrics::default()),
+            metrics: Arc::new(AppMetrics::default()),
             request_log: config.logging.request.clone(),
         })
     }
@@ -172,10 +173,13 @@ pub async fn serve(
     });
 
     let watchdog_sessions = Arc::clone(&state.sessions);
+    let watchdog_scheduler = state.scheduler.clone();
+    let watchdog_metrics = Arc::clone(&state.metrics);
     let mut watchdog_stop = shutdown_rx.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut sec_count = 0u64;
         loop {
             tokio::select! {
                 res = watchdog_stop.changed() => {
@@ -184,8 +188,21 @@ pub async fn serve(
                     }
                 }
                 _ = tick.tick() => {
+                    sec_count = sec_count.wrapping_add(1);
+                    let sched = watchdog_scheduler.metrics();
+                    watchdog_metrics.tick_frame_window(
+                        sched.frames_passthrough.saturating_add(sched.frames_mixed),
+                        sched.frames_nulled,
+                    );
+                    let check_ping = sec_count.is_multiple_of(5);
                     for player in watchdog_sessions.open_players() {
                         player.check_stuck().await;
+                        if check_ping {
+                            let (connected, ping) = player.connection_state();
+                            if connected && ping >= 0 {
+                                watchdog_metrics.observe_voice_ping(ping);
+                            }
+                        }
                     }
                 }
             }

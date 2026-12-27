@@ -98,7 +98,7 @@ pub(crate) async fn metrics(State(state): State<AppState>) -> Response {
     (
         StatusCode::OK,
         [(axum::http::header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")],
-        stats::render_prometheus(&state),
+        stats::render_prometheus(&state).await,
     )
         .into_response()
 }
@@ -152,17 +152,18 @@ pub(crate) async fn loadtracks(
     State(state): State<AppState>,
     ApiQuery(query): ApiQuery<LoadQuery>,
 ) -> Json<LoadResponse> {
+    let guessed_source = state.sources.source_for_identifier(&query.identifier).unwrap_or("none");
     let outcome = state.sources.load(&query.identifier).await;
     let res = match outcome {
         LoadOutcome::Track(track) => {
             let source = track.info().map_or("unknown", |i| i.source_name.as_str()).to_owned();
             match encode_track(&track, &state.codecs) {
                 Ok(t) => {
-                    state.search_metrics.record_load(&source, "track");
+                    state.metrics.record_load(&source, "track");
                     LoadResponse { load_type: "track", data: Some(LoadData::Track(t)) }
                 }
                 Err(err) => {
-                    state.search_metrics.record_load(&source, "error");
+                    state.metrics.record_load(&source, "error");
                     LoadResponse {
                         load_type: "error",
                         data: Some(LoadData::Error(ExceptionResponse {
@@ -177,7 +178,7 @@ pub(crate) async fn loadtracks(
         }
         LoadOutcome::Playlist(playlist) => {
             let source = first_source(playlist.tracks());
-            state.search_metrics.record_load(&source, "playlist");
+            state.metrics.record_load(&source, "playlist");
             let tracks = encode_all(playlist.tracks(), &state.codecs);
             let selected_track =
                 playlist.selected_track_index().and_then(|i| i32::try_from(i).ok()).unwrap_or(-1);
@@ -194,19 +195,19 @@ pub(crate) async fn loadtracks(
             let source = first_source(&list);
             let tracks = encode_all(&list, &state.codecs);
             if tracks.is_empty() {
-                state.search_metrics.record_load(&source, "empty");
+                state.metrics.record_load(&source, "empty");
                 LoadResponse { load_type: "empty", data: None }
             } else {
-                state.search_metrics.record_load(&source, "search");
+                state.metrics.record_load(&source, "search");
                 LoadResponse { load_type: "search", data: Some(LoadData::Search(tracks)) }
             }
         }
         LoadOutcome::Empty => {
-            state.search_metrics.record_load("none", "empty");
+            state.metrics.record_load(guessed_source, "empty");
             LoadResponse { load_type: "empty", data: None }
         }
         LoadOutcome::Error { message, severity, cause } => {
-            state.search_metrics.record_load("none", "error");
+            state.metrics.record_load(guessed_source, "error");
             LoadResponse {
                 load_type: "error",
                 data: Some(LoadData::Error(ExceptionResponse {
