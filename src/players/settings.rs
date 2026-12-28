@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 use songbird::driver::{Bitrate, Scheduler};
 use std::sync::Arc;
 
+use crate::plugins::AudioBus;
 use crate::server::SessionStore;
 use crate::telemetry::metrics::AppMetrics;
 
@@ -29,6 +30,7 @@ pub(crate) struct PlayerRuntime {
     pub(crate) sources: Arc<SourceRegistry>,
     pub(crate) codecs: Arc<TrackCodecs>,
     pub(crate) sessions: Arc<SessionStore>,
+    pub(crate) audio_bus: Arc<AudioBus>,
     pub(crate) metrics: Arc<AppMetrics>,
     pub(crate) scheduler: Scheduler,
     pub(crate) session_id: String,

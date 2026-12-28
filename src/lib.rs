@@ -4,6 +4,7 @@ pub mod config;
 pub mod telemetry;
 
 mod players;
+mod plugins;
 mod rest;
 mod server;
 

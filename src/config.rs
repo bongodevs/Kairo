@@ -23,6 +23,36 @@ pub struct Config {
     pub sources: SourcesConfig,
     pub lyrics: LyricsConfig,
     pub crossfade: CrossfadeConfig,
+    pub plugins: Vec<PluginConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PluginConfig {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    #[serde(default = "enabled_by_default")]
+    pub enabled: bool,
+    pub config: toml::Table,
+}
+
+impl Default for PluginConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            command: String::new(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            enabled: true,
+            config: toml::Table::new(),
+        }
+    }
+}
+
+const fn enabled_by_default() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Deserialize)]

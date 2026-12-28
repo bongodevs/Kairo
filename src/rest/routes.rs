@@ -83,7 +83,12 @@ pub(crate) async fn info(State(state): State<AppState>) -> Json<InfoResponse> {
         lavaplayer: String::from("n/a"),
         source_managers: state.sources.source_names(),
         filters: state.filter_policy.enabled_names().map(str::to_owned).collect(),
-        plugins: Vec::new(),
+        plugins: state
+            .plugins
+            .info()
+            .into_iter()
+            .map(|plugin| PluginMeta { name: plugin.name, version: plugin.version })
+            .collect(),
     })
 }
 

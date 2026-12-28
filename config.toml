@@ -293,3 +293,12 @@ includeQueryString = true
 includePayload = true
 maxPayloadLength = 10000
 beforeRequest = false
+
+# External plugin processes (see PLUGINS.md).
+# [[plugins]]
+# name = "recorder"
+# command = "node"
+# args = ["examples/plugins/audio-recorder.mjs"]
+# [plugins.config]
+# guildId = "123456789012345678"
+# output = "audio.pcm"

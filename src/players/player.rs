@@ -360,6 +360,11 @@ impl GuildPlayer {
                 .scheduler(self.runtime.scheduler.clone());
             let mut driver = Driver::new(cfg);
             driver.set_bitrate(self.runtime.bitrate);
+            let audio_bus = Arc::clone(&self.runtime.audio_bus);
+            let guild_id = self.guild_id.get();
+            driver.set_audio_tap(Some(Arc::new(move |pcm: &[f32], channels: u16| {
+                audio_bus.publish(guild_id, pcm, channels);
+            })));
             let filters = *locked(&self.filters);
             if let Ok(chain) = KairoFilterChain::with_tape(filters, Some(Arc::clone(&self.tape))) {
                 driver.set_filters(vec![Box::new(chain)]);

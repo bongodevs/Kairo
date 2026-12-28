@@ -22,6 +22,7 @@ use tokio::net::TcpListener;
 
 use crate::config::{Config, RequestLoggingConfig};
 use crate::players::{FilterPolicy, build_scheduler};
+use crate::plugins::{AudioBus, PluginManager};
 use crate::rest::error::error_middleware;
 use crate::rest::{api_version_header, auth_middleware, players, request_log_middleware, routes};
 use crate::telemetry::metrics::AppMetrics;
@@ -46,6 +47,8 @@ pub(crate) struct AppState {
     pub(crate) frame_buffer_duration: Duration,
     pub(crate) stuck_threshold: Duration,
     pub(crate) sessions: Arc<SessionStore>,
+    pub(crate) plugins: Arc<PluginManager>,
+    pub(crate) audio_bus: Arc<AudioBus>,
     pub(crate) scheduler: Scheduler,
     pub(crate) route_planner: Option<Arc<RoutePlanner>>,
     pub(crate) metrics_endpoint: Option<String>,
@@ -82,6 +85,8 @@ impl AppState {
         let cores = std::thread::available_parallelism()
             .map(|n| u32::try_from(n.get()).unwrap_or(u32::MAX))
             .unwrap_or(1);
+        let plugins = Arc::new(PluginManager::new(config.plugins.clone()));
+        let audio_bus = plugins.audio_bus();
 
         Ok(Self {
             password: config.kairo.password.clone().filter(|p| !p.is_empty()),
@@ -98,6 +103,8 @@ impl AppState {
             frame_buffer_duration: config.kairo.frame_buffer_duration(),
             stuck_threshold: config.kairo.stuck_threshold(),
             sessions: Arc::new(SessionStore::new(config.kairo.session_timeout)),
+            plugins,
+            audio_bus,
             scheduler: build_scheduler(),
             route_planner,
             metrics_endpoint,
@@ -162,6 +169,7 @@ pub async fn serve(
         .with_context(|| format!("invalid bind address {:?}", config.server.address))?;
     let addr = SocketAddr::new(ip, config.server.port);
     let state = AppState::from_config(config).await?;
+    state.plugins.start().await;
     let listener = TcpListener::bind(addr).await.with_context(|| format!("bind {addr}"))?;
     tracing::info!(%addr, http2 = config.server.http2.enabled, "listening");
 
@@ -220,6 +228,7 @@ pub async fn serve(
     };
 
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, state.sessions.shutdown_all()).await;
+    state.plugins.shutdown().await;
     result
 }
 

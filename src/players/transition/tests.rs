@@ -62,6 +62,7 @@ async fn test_player() -> (Arc<GuildPlayer>, mpsc::Receiver<String>) {
         sources,
         codecs: Arc::new(TrackCodecs::new()),
         sessions,
+        audio_bus: Arc::new(crate::plugins::AudioBus::new()),
         metrics: Arc::new(AppMetrics::default()),
         scheduler: Scheduler::default(),
         session_id: String::from("s1"),

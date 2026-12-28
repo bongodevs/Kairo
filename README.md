@@ -74,6 +74,14 @@ Point your client at `http://<host>:2333` and use the password from `[kairo].pas
 curl -H 'Authorization: youshallnotpass' http://localhost:2333/v4/info
 ```
 
+## Plugins
+
+Kairo can spawn external plugin processes that subscribe to the mixed audio of
+any guild, without needing a Discord voice connection. See
+[`PLUGINS.md`](PLUGINS.md) for the protocol and configuration, and
+[`examples/plugins/audio-recorder.mjs`](examples/plugins/audio-recorder.mjs)
+for a minimal Node.js plugin.
+
 ## Configuration
 
 [`config.toml`](config.toml) documents every setting: `[sources].mirrors` (`%ISRC%`, `%QUERY%`, plus optional `dzisrc:%ISRC%`), `[sources.keysApi]` (`KAIRO_KEYS_API_URL` / `KAIRO_KEYS_API_TOKEN`), `[crossfade]`, `[kairo.ratelimit]`, and `[metrics.prometheus]`. Keep secrets in `config.local.toml` (ignored by git, wins over `config.toml`) or environment variables.
