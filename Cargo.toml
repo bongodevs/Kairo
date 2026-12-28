@@ -70,6 +70,9 @@ toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+[target.'cfg(not(target_env = "msvc"))'.dependencies]
+tikv-jemallocator = { version = "0.8", features = ["background_threads", "stats"] }
+
 [lints]
 workspace = true
 
