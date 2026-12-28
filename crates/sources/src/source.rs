@@ -4,9 +4,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use kairo_core::ExceptionSeverity;
 use kairo_core::track::{Playlist, Track};
-use songbird::input::{File as SongbirdFile, HlsRequest, HttpClient, HttpRequest, Input};
+use songbird::input::{File as SongbirdFile, HttpClient, HttpRequest, Input};
 
-use crate::hls::VodHlsInput;
+use crate::hls::{LiveHlsInput, VodHlsInput};
 use crate::probe::probe_input;
 
 #[derive(Debug)]
@@ -83,8 +83,11 @@ impl SourceContext {
         K: AsRef<str>,
         V: AsRef<str>,
     {
-        let req = HttpRequest::with_client_headers(&self.sb_http, url.to_owned(), headers);
-        HlsRequest::new_with_headers(req.client, req.request, req.headers).into()
+        let hdrs = headers
+            .into_iter()
+            .map(|(k, v)| (k.as_ref().to_owned(), v.as_ref().to_owned()))
+            .collect();
+        LiveHlsInput::new(self.http.clone(), url.to_owned(), hdrs).into()
     }
 
     #[must_use]
