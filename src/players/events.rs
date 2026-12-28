@@ -104,6 +104,21 @@ impl EventHandler for TrackWatchHandler {
     }
 }
 
+pub(crate) struct DriverConnectHandler {
+    pub(crate) player: Weak<GuildPlayer>,
+}
+
+#[async_trait]
+impl EventHandler for DriverConnectHandler {
+    async fn act(&self, _ctx: &EventContext<'_>) -> Option<Event> {
+        let Some(player) = self.player.upgrade() else {
+            return Some(Event::Cancel);
+        };
+        player.sync_connected();
+        None
+    }
+}
+
 pub(crate) struct DriverDisconnectHandler {
     pub(crate) player: Weak<GuildPlayer>,
 }
@@ -114,7 +129,8 @@ impl EventHandler for DriverDisconnectHandler {
         let Some(player) = self.player.upgrade() else {
             return Some(Event::Cancel);
         };
-        player.mark_disconnected();
+        // Reconcile against live driver state so a queued disconnect cannot clobber a newer connection.
+        player.sync_connected();
         if let EventContext::DriverDisconnect(data) = ctx {
             let (code, reason, by_remote) = disconnect_details(data.reason);
             player.runtime.metrics.record_voice_disconnect(code, by_remote);

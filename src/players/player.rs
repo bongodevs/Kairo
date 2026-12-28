@@ -16,8 +16,8 @@ use songbird::{ConnectionInfo, CoreEvent, Driver};
 
 use super::GuildId;
 use super::events::{
-    DriverDisconnectHandler, TrackEndHandler, TrackErrorHandler, TrackWatchHandler,
-    encode_player_update,
+    DriverConnectHandler, DriverDisconnectHandler, TrackEndHandler, TrackErrorHandler,
+    TrackWatchHandler, encode_player_update,
 };
 use super::filters::active_filter_mask;
 pub(crate) use super::settings::{CrossfadeSettings, PlayerRuntime, PlayerSnapshot, VoiceState};
@@ -114,7 +114,9 @@ impl GuildPlayer {
             out.missed_heartbeats.saturating_add(driver_stats.missed_heartbeats);
         out.dave_transitions = out.dave_transitions.saturating_add(driver_stats.dave_transitions);
 
-        if !self.connected.load(Ordering::Acquire) {
+        let connected = driver_stats.crypto_mode.is_some();
+        self.connected.store(connected, Ordering::Release);
+        if !connected {
             return;
         }
         out.connected += 1;
@@ -300,12 +302,10 @@ impl GuildPlayer {
     }
 
     pub(crate) fn connection_state(&self) -> (bool, i64) {
-        let connected = self.connected.load(Ordering::Acquire);
-        let ping = if connected {
-            locked(&self.driver).as_ref().map_or(-1, Driver::ping_millis)
-        } else {
-            -1
-        };
+        let stats = locked(&self.driver).as_ref().map(Driver::stats).unwrap_or_default();
+        let connected = stats.crypto_mode.is_some();
+        self.connected.store(connected, Ordering::Release);
+        let ping = if connected { stats.ping_ms } else { -1 };
         (connected, ping)
     }
 
@@ -316,7 +316,7 @@ impl GuildPlayer {
         voice: VoiceState,
     ) -> Result<bool, String> {
         let _guard = self.voice_connect.lock().await;
-        if *locked(&self.voice) == voice && self.connected.load(Ordering::Acquire) {
+        if *locked(&self.voice) == voice && self.sync_connected() {
             return Ok(false);
         }
         let Some(channel) = std::num::NonZeroU64::new(channel_id) else {
@@ -364,6 +364,14 @@ impl GuildPlayer {
             if let Ok(chain) = KairoFilterChain::with_tape(filters, Some(Arc::clone(&self.tape))) {
                 driver.set_filters(vec![Box::new(chain)]);
             }
+            driver.add_global_event(
+                Event::Core(CoreEvent::DriverConnect),
+                DriverConnectHandler { player: Arc::downgrade(self) },
+            );
+            driver.add_global_event(
+                Event::Core(CoreEvent::DriverReconnect),
+                DriverConnectHandler { player: Arc::downgrade(self) },
+            );
             driver.add_global_event(
                 Event::Core(CoreEvent::DriverDisconnect),
                 DriverDisconnectHandler { player: Arc::downgrade(self) },
@@ -664,8 +672,12 @@ impl GuildPlayer {
         cleared
     }
 
-    pub(super) fn mark_disconnected(&self) {
-        self.connected.store(false, Ordering::Release);
+    pub(super) fn sync_connected(&self) -> bool {
+        let connected = locked(&self.driver)
+            .as_ref()
+            .is_some_and(|driver| driver.stats().crypto_mode.is_some());
+        self.connected.store(connected, Ordering::Release);
+        connected
     }
 
     pub(super) async fn send_lifecycle(&self, msg: String) {
