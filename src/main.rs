@@ -6,6 +6,10 @@ use std::path::Path;
 use anyhow::Context;
 use kairo::config::{Config, ConfigError};
 
+#[cfg(not(target_env = "msvc"))]
+#[global_allocator]
+static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let _ = rustls_rustcrypto::provider().install_default();
