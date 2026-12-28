@@ -1,27 +1,25 @@
-//! A Lavalink v4 compatible audio node.
-//!
-//! The crate is the node's control plane: [`rest`] serves the HTTP API and the WebSocket, [`session`]
-//! owns the players behind it, [`node`] holds the state they share, and [`config`] reads the
-//! `config.toml` all three are configured from. Audio decoding and voice transport live in the
-//! `player` and `voice` crates.
+#![forbid(unsafe_code)]
 
 pub mod config;
-pub mod node;
-pub mod protocol;
-pub mod rest;
-pub(crate) mod routeplanner;
-pub mod session;
-pub(crate) mod sponsorblock;
-pub mod utils;
+pub mod telemetry;
 
-use std::sync::LazyLock;
+mod players;
+mod rest;
+mod server;
 
-use mimalloc::MiMalloc;
+pub(crate) mod utils {
+    use std::sync::{Mutex, MutexGuard};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
-pub use config::Config;
+    pub(crate) fn now_millis() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+    }
 
-#[global_allocator]
-static ALLOCATOR: MiMalloc = MiMalloc;
+    pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+        mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
 
-/// The configuration, read from disk on first use.
-pub static CONFIG: LazyLock<Config> = LazyLock::new(Config::new);
+pub use server::serve;
