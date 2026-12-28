@@ -191,7 +191,7 @@ impl AudioSource for YoutubeSource {
             .map_err(|e| format!("invalid YouTube playback URL: {e}"))?;
 
         let mut headers: Vec<(String, String)> = stream.headers.into_iter().collect();
-        if stream.format == StreamFormat::Sabr
+        if playback_url.origin() == self.resolver_base.origin()
             && let Some(token) = &self.api_token
         {
             headers.push((String::from("Authorization"), format!("Bearer {token}")));
@@ -203,6 +203,7 @@ impl AudioSource for YoutubeSource {
                 base_url: playback_url,
                 headers,
                 sb_http: ctx.sb_http().clone(),
+                is_stream: info.is_stream,
             })),
             StreamFormat::Hls => ctx.hls_input_with_headers(playback_url.as_str(), headers),
         };
@@ -214,6 +215,7 @@ struct SabrInput {
     base_url: Url,
     headers: Vec<(String, String)>,
     sb_http: HttpClient,
+    is_stream: bool,
 }
 
 impl SabrInput {
@@ -222,7 +224,7 @@ impl SabrInput {
         start_ms: u64,
     ) -> Result<AudioStream<Box<dyn MediaSource>>, AudioStreamError> {
         let mut url = self.base_url.clone();
-        if start_ms > 0 {
+        if start_ms > 0 && !self.is_stream {
             url.query_pairs_mut().append_pair("startMs", &start_ms.to_string());
         }
         let mut req = HttpRequest::with_client_headers(
@@ -251,7 +253,7 @@ impl Compose for SabrInput {
     }
 
     fn supports_time_recreate(&self) -> bool {
-        true
+        !self.is_stream
     }
 
     async fn create_at_async(
