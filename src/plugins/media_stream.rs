@@ -24,6 +24,7 @@ const CONSUMER_QUEUE: usize = 96; // ~1.9 s of 20 ms frames
 const STREAM_TTL_MS: u64 = 60 * 60 * 1000;
 const STREAM_EXPIRY_GRACE_MS: u64 = 60 * 1000;
 const OPUS_MAX_PACKET: usize = 4_000;
+const PREBUFFER_FRAMES: u64 = 10; // 200 ms burst so clients can absorb network jitter
 
 fn now_millis() -> u64 {
     SystemTime::now()
@@ -516,9 +517,14 @@ fn run_stream(
             shared.broadcast(&metrics, &cluster);
             metrics.record_stream_frame();
             frame_index = frame_index.saturating_add(1);
-            let deadline = start + Duration::from_millis(frame_index.saturating_mul(20));
-            if let Some(wait) = deadline.checked_duration_since(Instant::now()) {
-                std::thread::sleep(wait);
+            // Burst the first 200 ms immediately so downstream decoders/LiveKit keep a
+            // small standing jitter buffer; afterwards pace at 20 ms per frame.
+            if frame_index > PREBUFFER_FRAMES {
+                let paced_index = frame_index.saturating_sub(PREBUFFER_FRAMES);
+                let deadline = start + Duration::from_millis(paced_index.saturating_mul(20));
+                if let Some(wait) = deadline.checked_duration_since(Instant::now()) {
+                    std::thread::sleep(wait);
+                }
             }
         }
         if eof {
