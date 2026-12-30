@@ -45,7 +45,10 @@ pub(crate) async fn auth_middleware(
 ) -> Response {
     let provided = req.headers().get(AUTHORIZATION).and_then(|v| v.to_str().ok());
     if !authorize_secret(provided, state.password.as_deref()) {
-        return (StatusCode::UNAUTHORIZED, "Invalid authorization").into_response();
+        // Lavalink: 401 without credentials, 403 with wrong ones.
+        let status =
+            if provided.is_none() { StatusCode::UNAUTHORIZED } else { StatusCode::FORBIDDEN };
+        return (status, "Invalid authorization").into_response();
     }
     next.run(req).await
 }
