@@ -1,5 +1,8 @@
 # Kairo's runnable local configuration. Change this before exposing the node.
 
+# Scan a directory of native Rust plugins (top-level key, before any [table]).
+# plugins_dir = "./plugins"
+
 [server]
 address = "0.0.0.0"
 port = 2333
@@ -296,8 +299,6 @@ beforeRequest = false
 
 # Plugins (see PLUGINS.md). Native Rust cdylibs load in-process (v2);
 # external process plugins remain supported with the v1 stdio protocol.
-# plugins_dir = "./plugins"
-#
 # [[plugins]]
 # name = "demo"
 # path = "./plugins/libkairo_plugin_demo.so"
