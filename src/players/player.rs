@@ -286,7 +286,7 @@ impl GuildPlayer {
         let (connected, ping) = self.connection_state();
         let (track, position) = match active {
             Some(active) => {
-                let fallback = active.track.initial_position().get();
+                let fallback = active.last_pos_ms.load(Ordering::Acquire);
                 let pos = if connected {
                     match tokio::time::timeout(Duration::from_millis(50), active.handle.get_info())
                         .await
@@ -540,7 +540,7 @@ impl GuildPlayer {
         });
 
         if pos_ms > 0 {
-            let _ = handle.seek_async(Duration::from_millis(pos_ms)).await;
+            let _ = self.seek_handle(&handle, pos_ms).await;
             if !pause {
                 let _ = handle.play();
             }
@@ -568,9 +568,20 @@ impl GuildPlayer {
         self.clear_fade("stopped").await;
         *locked(&self.next_track) = None;
         self.tape.snap_playing();
-        if let Some(active) = locked(&self.current).as_ref() {
+        // Lavalink reports the track as gone in the same response, so end it here
+        // instead of waiting for the mixer, which only runs once voice is connected.
+        let active = locked(&self.current).take();
+        if let Some(active) = active {
             *locked(&active.end_reason) = Some("stopped");
             let _ = active.handle.stop();
+            self.runtime.sessions.set_player_playing(
+                &self.runtime.session_id,
+                self.guild_id,
+                false,
+            );
+            if !active.end_emitted.swap(true, Ordering::AcqRel) {
+                self.emit_track_end(&active.track, "stopped").await;
+            }
         }
     }
 
@@ -636,16 +647,29 @@ impl GuildPlayer {
         if let Some(handle) = handle {
             self.runtime.metrics.record_seek();
             let _ = handle.set_volume(self.master_volume_gain());
-            handle
-                .seek_async(Duration::from_millis(position_ms))
-                .await
-                .map_err(|e| e.to_string())?;
+            self.seek_handle(&handle, position_ms).await?;
             if let Some(last_pos) = last_pos {
                 last_pos.store(position_ms, Ordering::Release);
             }
             self.reset_stuck_clock();
         }
         Ok(())
+    }
+
+    /// The mixer only processes commands while voice is connected; before that the seek is
+    /// queued so the REST request does not hang.
+    async fn seek_handle(
+        &self,
+        handle: &songbird::tracks::TrackHandle,
+        position_ms: u64,
+    ) -> Result<(), String> {
+        let position = Duration::from_millis(position_ms);
+        if self.sync_connected() {
+            handle.seek_async(position).await.map(drop).map_err(|e| e.to_string())
+        } else {
+            drop(handle.seek(position));
+            Ok(())
+        }
     }
 
     pub(crate) fn set_end_time(&self, end_ms: Option<u64>) {
