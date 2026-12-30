@@ -22,9 +22,11 @@ use tokio::net::TcpListener;
 
 use crate::config::{Config, RequestLoggingConfig};
 use crate::players::{FilterPolicy, build_scheduler};
-use crate::plugins::{AudioBus, PluginManager};
+use crate::plugins::{AudioBus, HostServices, MediaStreamService, PluginManager};
 use crate::rest::error::error_middleware;
-use crate::rest::{api_version_header, auth_middleware, players, request_log_middleware, routes};
+use crate::rest::{
+    self, api_version_header, auth_middleware, players, request_log_middleware, routes,
+};
 use crate::telemetry::metrics::AppMetrics;
 use crate::telemetry::stats::CpuSampler;
 
@@ -49,6 +51,7 @@ pub(crate) struct AppState {
     pub(crate) sessions: Arc<SessionStore>,
     pub(crate) plugins: Arc<PluginManager>,
     pub(crate) audio_bus: Arc<AudioBus>,
+    pub(crate) streams: Arc<MediaStreamService>,
     pub(crate) scheduler: Scheduler,
     pub(crate) route_planner: Option<Arc<RoutePlanner>>,
     pub(crate) metrics_endpoint: Option<String>,
@@ -60,13 +63,19 @@ impl AppState {
     pub(crate) async fn from_config(config: &Config) -> anyhow::Result<Self> {
         let _ = rustls_rustcrypto::provider().install_default();
         config.validate()?;
-        let codecs = TrackCodecs::new();
-        let sources = Arc::new(SourceRegistry::new(
+        let mut codecs = TrackCodecs::new();
+        let mut sources = SourceRegistry::new(
             &config.kairo.sources,
             &config.sources,
             &config.lyrics,
             config.kairo.voice_connect_timeout(),
-        )?);
+        )?;
+        let plugins =
+            Arc::new(PluginManager::new(config.plugins.clone(), config.plugins_dir.clone()));
+        plugins.start(&mut sources);
+        plugins.register_codecs(&mut codecs);
+        let codecs = Arc::new(codecs);
+        let sources = Arc::new(sources);
         let route_planner = RoutePlanner::build(config.kairo.ratelimit.as_ref())?.map(Arc::new);
 
         let metrics_endpoint = if config.metrics.prometheus.enabled {
@@ -85,16 +94,23 @@ impl AppState {
         let cores = std::thread::available_parallelism()
             .map(|n| u32::try_from(n.get()).unwrap_or(u32::MAX))
             .unwrap_or(1);
-        let plugins = Arc::new(PluginManager::new(config.plugins.clone()));
         let audio_bus = plugins.audio_bus();
-
-        Ok(Self {
+        let metrics = Arc::new(AppMetrics::default());
+        let streams = Arc::new(MediaStreamService::new(
+            Arc::clone(&sources),
+            Arc::clone(&codecs),
+            Arc::clone(&metrics),
+            Some(tokio::runtime::Handle::current()),
+        ));
+        let scheduler = build_scheduler();
+        let start = Instant::now();
+        let state = Self {
             password: config.kairo.password.clone().filter(|p| !p.is_empty()),
-            start: Instant::now(),
+            start,
             cores,
             cpu: Arc::new(CpuSampler::new()),
             sources,
-            codecs: Arc::new(codecs),
+            codecs,
             filter_policy: FilterPolicy::configured(&config.kairo.filters),
             default_crossfade: config.crossfade.to_engine(),
             opus_bitrate: config.kairo.opus_bitrate(),
@@ -105,12 +121,31 @@ impl AppState {
             sessions: Arc::new(SessionStore::new(config.kairo.session_timeout)),
             plugins,
             audio_bus,
-            scheduler: build_scheduler(),
+            streams,
+            scheduler,
             route_planner,
             metrics_endpoint,
-            metrics: Arc::new(AppMetrics::default()),
+            metrics,
             request_log: config.logging.request.clone(),
-        })
+        };
+        state.sessions.set_plugins(Arc::downgrade(&state.plugins));
+        state.plugins.attach_services(HostServices {
+            sessions: Arc::clone(&state.sessions),
+            streams: Arc::clone(&state.streams),
+            metrics: Arc::clone(&state.metrics),
+            sources: Arc::clone(&state.sources),
+            codecs: Arc::clone(&state.codecs),
+            scheduler: state.scheduler.clone(),
+            bitrate: state.opus_bitrate,
+            connect_timeout: state.voice_connect_timeout,
+            default_crossfade: state.default_crossfade,
+            frame_buffer_duration: state.frame_buffer_duration,
+            start: state.start,
+            stuck_threshold: state.stuck_threshold,
+            handle: tokio::runtime::Handle::current(),
+            plugins: Arc::downgrade(&state.plugins),
+        });
+        Ok(state)
     }
 
     pub(crate) fn password(&self) -> Option<&str> {
@@ -119,6 +154,27 @@ impl AppState {
 }
 
 pub(crate) fn router(state: AppState) -> Router {
+    let builtin_paths: &[&str] = &[
+        "/v4/websocket",
+        "/version",
+        "/v4/info",
+        "/v4/stats",
+        "/v4/loadtracks",
+        "/v4/lyrics",
+        "/v4/decodetrack",
+        "/v4/decodetracks",
+        "/v4/sessions/{session_id}",
+        "/v4/sessions/{session_id}/players",
+        "/v4/sessions/{session_id}/players/{guild_id}",
+        "/v4/sessions/{session_id}/players/{guild_id}/track/lyrics",
+        "/v4/routeplanner/status",
+        "/v4/routeplanner/free/address",
+        "/v4/routeplanner/free/all",
+        "/v4/streams",
+        "/v4/streams/{id}",
+        "/v4/streams/{id}/audio",
+        "/metrics",
+    ];
     let protected = Router::new()
         .route("/version", get(routes::version))
         .route("/v4/info", get(routes::info))
@@ -140,13 +196,27 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v4/routeplanner/status", get(routes::routeplanner_status))
         .route("/v4/routeplanner/free/address", post(routes::routeplanner_free_address))
         .route("/v4/routeplanner/free/all", post(routes::routeplanner_free_all))
+        .route("/v4/streams", post(rest::streams::create).get(rest::streams::list))
+        .route("/v4/streams/{id}", get(rest::streams::get).delete(rest::streams::delete));
+    let protected = rest::plugins::register_routes(protected, &state, true, builtin_paths);
+    let protected = protected
+        .layer(middleware::from_fn_with_state(state.clone(), rest::plugins::interceptor_middleware))
         .layer(middleware::from_fn_with_state(state.clone(), auth_middleware))
+        .layer(middleware::from_fn(error_middleware))
+        .layer(middleware::from_fn(api_version_header));
+
+    let public_plugins =
+        rest::plugins::register_routes(Router::new(), &state, false, builtin_paths);
+    let public_plugins = public_plugins
+        .layer(middleware::from_fn_with_state(state.clone(), rest::plugins::interceptor_middleware))
         .layer(middleware::from_fn(error_middleware))
         .layer(middleware::from_fn(api_version_header));
 
     let mut app = Router::new()
         .route("/v4/websocket", get(ws::websocket))
+        .route("/v4/streams/{id}/audio", get(rest::streams::audio))
         .merge(protected)
+        .merge(public_plugins)
         .fallback(|| async { (StatusCode::NOT_FOUND, "Not Found") })
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY))
         .layer(middleware::from_fn_with_state(state.clone(), request_log_middleware));
@@ -169,7 +239,6 @@ pub async fn serve(
         .with_context(|| format!("invalid bind address {:?}", config.server.address))?;
     let addr = SocketAddr::new(ip, config.server.port);
     let state = AppState::from_config(config).await?;
-    state.plugins.start().await;
     let listener = TcpListener::bind(addr).await.with_context(|| format!("bind {addr}"))?;
     tracing::info!(%addr, http2 = config.server.http2.enabled, "listening");
 
@@ -183,6 +252,7 @@ pub async fn serve(
     let watchdog_sessions = Arc::clone(&state.sessions);
     let watchdog_scheduler = state.scheduler.clone();
     let watchdog_metrics = Arc::clone(&state.metrics);
+    let watchdog_streams = Arc::clone(&state.streams);
     let mut watchdog_stop = shutdown_rx.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -198,6 +268,7 @@ pub async fn serve(
                 _ = tick.tick() => {
                     sec_count = sec_count.wrapping_add(1);
                     let sched = watchdog_scheduler.metrics();
+                    watchdog_streams.cleanup_expired();
                     watchdog_metrics.tick_frame_window(
                         sched.frames_passthrough.saturating_add(sched.frames_mixed),
                         sched.frames_nulled,
@@ -228,6 +299,7 @@ pub async fn serve(
     };
 
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, state.sessions.shutdown_all()).await;
+    state.streams.shutdown();
     state.plugins.shutdown().await;
     result
 }

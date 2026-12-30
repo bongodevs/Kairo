@@ -40,6 +40,7 @@ pub(crate) struct PlayerRuntime {
     pub(crate) frame_buffer_duration: Duration,
     pub(crate) start: Instant,
     pub(crate) stuck_threshold: Duration,
+    pub(crate) plugins: std::sync::Weak<crate::plugins::PluginManager>,
 }
 
 pub(crate) struct PlayerSnapshot {

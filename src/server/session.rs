@@ -93,6 +93,7 @@ pub(crate) struct SessionStore {
     cleanup: AtomicUsize,
     idle: Notify,
     default_timeout: i64,
+    plugins: Mutex<std::sync::Weak<crate::plugins::PluginManager>>,
 }
 
 impl Default for SessionStore {
@@ -118,6 +119,13 @@ impl ClosedPlayers {
     pub(crate) async fn shutdown(self) {
         let _guard = CleanupGuard(Arc::clone(&self.store));
         for player in self.players {
+            self.store.emit_plugin_event(
+                "player.destroy",
+                serde_json::json!({
+                    "sessionId": player.session_id(),
+                    "guildId": player.guild_id().to_string(),
+                }),
+            );
             player.shutdown().await;
         }
     }
@@ -130,6 +138,17 @@ impl SessionStore {
             cleanup: AtomicUsize::new(0),
             idle: Notify::new(),
             default_timeout: i64::try_from(default_timeout).unwrap_or(i64::MAX),
+            plugins: Mutex::new(std::sync::Weak::new()),
+        }
+    }
+
+    pub(crate) fn set_plugins(&self, plugins: std::sync::Weak<crate::plugins::PluginManager>) {
+        *locked(&self.plugins) = plugins;
+    }
+
+    pub(crate) fn emit_plugin_event(&self, event: &str, data: serde_json::Value) {
+        if let Some(plugins) = locked(&self.plugins).upgrade() {
+            plugins.emit_event(event, data);
         }
     }
 
@@ -194,6 +213,10 @@ impl SessionStore {
         locked(&self.inner).open.get(session_id).map(|s| s.registry.list())
     }
 
+    pub(crate) fn open_session_ids(&self) -> Vec<String> {
+        locked(&self.inner).open.keys().cloned().collect()
+    }
+
     pub(crate) fn open_players(&self) -> Vec<Arc<GuildPlayer>> {
         locked(&self.inner).open.values().flat_map(|s| s.registry.list()).collect()
     }
@@ -241,6 +264,13 @@ impl SessionStore {
         };
         if !existed {
             self.recount(session_id);
+            self.emit_plugin_event(
+                "player.new",
+                serde_json::json!({
+                    "sessionId": session_id,
+                    "guildId": guild_id.to_string(),
+                }),
+            );
         }
         Some(player)
     }
@@ -251,8 +281,16 @@ impl SessionStore {
         guild_id: GuildId,
     ) -> Option<Arc<GuildPlayer>> {
         let removed = locked(&self.inner).open.get(session_id)?.registry.remove(guild_id);
-        if removed.is_some() {
+        if let Some(player) = removed.as_ref() {
             self.recount(session_id);
+            self.emit_plugin_event(
+                "player.destroy",
+                serde_json::json!({
+                    "sessionId": session_id,
+                    "guildId": guild_id.to_string(),
+                }),
+            );
+            let _ = player;
         }
         removed
     }
@@ -343,6 +381,13 @@ impl SessionStore {
                 };
                 if let Some(players) = players {
                     for p in players {
+                        store.emit_plugin_event(
+                            "player.destroy",
+                            serde_json::json!({
+                                "sessionId": p.session_id(),
+                                "guildId": p.guild_id().to_string(),
+                            }),
+                        );
                         p.shutdown().await;
                     }
                 }

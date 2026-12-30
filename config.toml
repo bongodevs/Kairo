@@ -294,7 +294,16 @@ includePayload = true
 maxPayloadLength = 10000
 beforeRequest = false
 
-# External plugin processes (see PLUGINS.md).
+# Plugins (see PLUGINS.md). Native Rust cdylibs load in-process (v2);
+# external process plugins remain supported with the v1 stdio protocol.
+# plugins_dir = "./plugins"
+#
+# [[plugins]]
+# name = "demo"
+# path = "./plugins/libkairo_plugin_demo.so"
+# [plugins.config]
+# localPath = "/path/to/file.webm"
+#
 # [[plugins]]
 # name = "recorder"
 # command = "node"

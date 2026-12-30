@@ -80,6 +80,10 @@ impl Track {
         Arc::make_mut(&mut self.data).user_data = user_data;
     }
 
+    pub fn set_plugin_info(&mut self, plugin_info: Map<String, Value>) {
+        Arc::make_mut(&mut self.data).plugin_info = plugin_info;
+    }
+
     pub fn set_initial_position(&mut self, position: Millis) {
         Arc::make_mut(&mut self.data).initial_position = position;
     }

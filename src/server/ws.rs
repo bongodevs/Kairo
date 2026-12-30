@@ -124,7 +124,13 @@ pub(crate) async fn websocket(
     response
 }
 
-async fn send_ws(socket: &mut WebSocket, session_id: &str, msg: Message) -> bool {
+async fn send_ws(state: &AppState, socket: &mut WebSocket, session_id: &str, msg: Message) -> bool {
+    if let Message::Text(text) = &msg {
+        state.plugins.emit_event(
+            "websocket.messageOut",
+            serde_json::json!({ "sessionId": session_id, "message": text.as_str() }),
+        );
+    }
     match tokio::time::timeout(SEND_TIMEOUT, socket.send(msg)).await {
         Ok(Ok(())) => true,
         Ok(Err(err)) => {
@@ -143,13 +149,14 @@ async fn send_ws(socket: &mut WebSocket, session_id: &str, msg: Message) -> bool
 }
 
 async fn flush_backlog(
+    state: &AppState,
     socket: &mut WebSocket,
     session_id: &str,
     backlog: Vec<String>,
 ) -> Option<Vec<String>> {
     let mut iter = backlog.into_iter();
     while let Some(msg) = iter.next() {
-        if !send_ws(socket, session_id, Message::Text(Utf8Bytes::from(msg.clone()))).await {
+        if !send_ws(state, socket, session_id, Message::Text(Utf8Bytes::from(msg.clone()))).await {
             let mut remaining = vec![msg];
             remaining.extend(iter);
             return Some(remaining);
@@ -176,10 +183,18 @@ async fn run_socket(
     updates: Arc<UpdateQueue>,
     mut cancel_rx: watch::Receiver<Option<String>>,
 ) {
+    state.plugins.emit_event(
+        "websocket.open",
+        serde_json::json!({
+            "sessionId": session_id,
+            "userId": state.sessions.user_id(&session_id).map(|id| id.to_string()),
+            "resumed": resumed,
+        }),
+    );
     let ready = Utf8Bytes::from(format!(
         "{{\"op\":\"ready\",\"resumed\":{resumed},\"sessionId\":\"{session_id}\"}}"
     ));
-    if !send_ws(&mut socket, &session_id, Message::Text(ready)).await {
+    if !send_ws(&state, &mut socket, &session_id, Message::Text(ready)).await {
         let unsent = collect_unsent(Vec::new(), &mut rx);
         cleanup_session(&state, &session_id, unsent).await;
         return;
@@ -187,7 +202,7 @@ async fn run_socket(
 
     if resumed {
         let backlog = state.sessions.take_backlog(&session_id);
-        if let Some(remaining) = flush_backlog(&mut socket, &session_id, backlog).await {
+        if let Some(remaining) = flush_backlog(&state, &mut socket, &session_id, backlog).await {
             let unsent = collect_unsent(remaining, &mut rx);
             cleanup_session(&state, &session_id, unsent).await;
             return;
@@ -195,7 +210,8 @@ async fn run_socket(
     }
 
     if let Some(stats_msg) = stats::stats_ws_message(&state)
-        && !send_ws(&mut socket, &session_id, Message::Text(Utf8Bytes::from(stats_msg))).await
+        && !send_ws(&state, &mut socket, &session_id, Message::Text(Utf8Bytes::from(stats_msg)))
+            .await
     {
         let unsent = collect_unsent(Vec::new(), &mut rx);
         cleanup_session(&state, &session_id, unsent).await;
@@ -214,6 +230,7 @@ async fn run_socket(
             _ = cancel_rx.changed() => {
                 let reason = cancel_rx.borrow().clone().unwrap_or_default();
                 let _ = send_ws(
+                    &state,
                     &mut socket,
                     &session_id,
                     Message::Close(Some(CloseFrame {
@@ -225,21 +242,21 @@ async fn run_socket(
                 break 'socket;
             }
             Some(msg) = rx.recv() => {
-                if !send_ws(&mut socket, &session_id, Message::Text(Utf8Bytes::from(msg.clone()))).await {
+                if !send_ws(&state, &mut socket, &session_id, Message::Text(Utf8Bytes::from(msg.clone()))).await {
                     unsent_head = Some(msg);
                     break 'socket;
                 }
             }
             _ = updates.notified() => {
                 for msg in updates.drain() {
-                    if !send_ws(&mut socket, &session_id, Message::Text(Utf8Bytes::from(msg))).await {
+                    if !send_ws(&state, &mut socket, &session_id, Message::Text(Utf8Bytes::from(msg))).await {
                         break 'socket;
                     }
                 }
             }
             _ = stats_tick.tick() => {
                 if let Some(msg) = stats::stats_ws_message(&state)
-                    && !send_ws(&mut socket, &session_id, Message::Text(Utf8Bytes::from(msg))).await
+                    && !send_ws(&state, &mut socket, &session_id, Message::Text(Utf8Bytes::from(msg))).await
                 {
                     break 'socket;
                 }
@@ -250,7 +267,7 @@ async fn run_socket(
                     break 'socket;
                 }
                 unacked_pings = unacked_pings.saturating_add(1);
-                if !send_ws(&mut socket, &session_id, Message::Ping(Bytes::new())).await {
+                if !send_ws(&state, &mut socket, &session_id, Message::Ping(Bytes::new())).await {
                     break 'socket;
                 }
             }
@@ -259,7 +276,7 @@ async fn run_socket(
                     for player in players {
                         if player.has_active_track()
                             && let Some(msg) = player.update_message().await
-                            && !send_ws(&mut socket, &session_id, Message::Text(Utf8Bytes::from(msg))).await
+                            && !send_ws(&state, &mut socket, &session_id, Message::Text(Utf8Bytes::from(msg))).await
                         {
                             break 'socket;
                         }
@@ -270,7 +287,7 @@ async fn run_socket(
                 match inbound {
                     Some(Ok(Message::Ping(data))) => {
                         unacked_pings = 0;
-                        if !send_ws(&mut socket, &session_id, Message::Pong(data)).await {
+                        if !send_ws(&state, &mut socket, &session_id, Message::Pong(data)).await {
                             break 'socket;
                         }
                     }
@@ -290,6 +307,13 @@ async fn run_socket(
 async fn cleanup_session(state: &AppState, session_id: &str, unsent: Vec<String>) {
     state.metrics.record_ws_disconnect();
     if let Some(closed) = state.sessions.close_or_pause(session_id, unsent) {
+        state
+            .plugins
+            .emit_event("socketContext.destroyed", serde_json::json!({ "sessionId": session_id }));
         closed.shutdown().await;
+    } else {
+        state
+            .plugins
+            .emit_event("socketContext.paused", serde_json::json!({ "sessionId": session_id }));
     }
 }

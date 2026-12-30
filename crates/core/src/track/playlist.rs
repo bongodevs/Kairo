@@ -53,6 +53,18 @@ impl Playlist {
         Ok(self)
     }
 
+    /// Selects a track in place, validating the index without consuming the playlist.
+    pub fn set_selected_track(&mut self, index: usize) -> Result<(), PlaylistError> {
+        if index >= self.tracks.len() {
+            return Err(PlaylistError::SelectedTrackOutOfBounds {
+                index,
+                track_count: self.tracks.len(),
+            });
+        }
+        self.selected_track = Some(index);
+        Ok(())
+    }
+
     #[must_use]
     pub fn with_plugin_info(mut self, plugin_info: Map<String, Value>) -> Self {
         self.plugin_info = plugin_info;

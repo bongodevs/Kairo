@@ -72,6 +72,7 @@ async fn test_player() -> (Arc<GuildPlayer>, mpsc::Receiver<String>) {
         frame_buffer_duration: Duration::from_secs(5),
         start: Instant::now(),
         stuck_threshold: Duration::from_secs(2),
+        plugins: std::sync::Weak::new(),
     };
     (GuildPlayer::new(GuildId::parse("1").unwrap(), runtime), msg_rx)
 }

@@ -224,6 +224,12 @@ pub(crate) struct AppMetrics {
     pub(crate) retired_voice_reconnects: AtomicU64,
     pub(crate) retired_voice_missed_heartbeats: AtomicU64,
     pub(crate) retired_voice_dave_transitions: AtomicU64,
+    pub(crate) streams_created: AtomicU64,
+    pub(crate) stream_frames: AtomicU64,
+    pub(crate) stream_backpressure: AtomicU64,
+    pub(crate) streams_dropped: AtomicU64,
+    pub(crate) plugin_rest_requests: AtomicU64,
+    pub(crate) plugin_rest_errors: AtomicU64,
     frame_window: Mutex<FrameWindow>,
 }
 
@@ -245,6 +251,12 @@ impl Default for AppMetrics {
             retired_voice_reconnects: AtomicU64::new(0),
             retired_voice_missed_heartbeats: AtomicU64::new(0),
             retired_voice_dave_transitions: AtomicU64::new(0),
+            streams_created: AtomicU64::new(0),
+            stream_frames: AtomicU64::new(0),
+            stream_backpressure: AtomicU64::new(0),
+            streams_dropped: AtomicU64::new(0),
+            plugin_rest_requests: AtomicU64::new(0),
+            plugin_rest_errors: AtomicU64::new(0),
             frame_window: Mutex::new(FrameWindow::new()),
         }
     }
@@ -281,6 +293,29 @@ impl AppMetrics {
 
     pub(crate) fn record_track_stuck(&self, source: &str) {
         *locked(&self.track_stuck).entry(intern_source(source)).or_insert(0) += 1;
+    }
+
+    pub(crate) fn record_stream_created(&self) {
+        self.streams_created.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_stream_frame(&self) {
+        self.stream_frames.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_stream_backpressure(&self) {
+        self.stream_backpressure.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_stream_dropped(&self) {
+        self.streams_dropped.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_plugin_rest(&self, error: bool) {
+        self.plugin_rest_requests.fetch_add(1, Ordering::Relaxed);
+        if error {
+            self.plugin_rest_errors.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     pub(crate) fn record_seek(&self) {

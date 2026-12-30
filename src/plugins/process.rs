@@ -134,6 +134,7 @@ impl PluginProcess {
         if let Some(handle) = locked(&self.forwarder).take() {
             handle.abort();
         }
+        self.audio_bus.deactivate_plugin(&self.name);
     }
 
     fn ensure_forwarder(self: &Arc<Self>) {
@@ -152,9 +153,13 @@ impl PluginProcess {
 
     fn subscribe(self: &Arc<Self>, guild_id: Option<Value>) {
         match parse_target(guild_id) {
-            Some(Target::All) => locked(&self.subscriptions).all = true,
+            Some(Target::All) => {
+                locked(&self.subscriptions).all = true;
+                self.audio_bus.activate_all(&self.name);
+            }
             Some(Target::Guild(id)) => {
                 locked(&self.subscriptions).guilds.insert(id);
+                self.audio_bus.activate_guild(&self.name, id);
             }
             None => {
                 tracing::warn!(plugin = %self.name, "ignoring invalid audio.subscribe guildId");
@@ -167,12 +172,16 @@ impl PluginProcess {
     fn unsubscribe(&self, guild_id: Option<Value>) {
         match parse_target(guild_id) {
             Some(Target::All) => {
-                let mut subscriptions = locked(&self.subscriptions);
-                subscriptions.all = false;
-                subscriptions.guilds.clear();
+                {
+                    let mut subscriptions = locked(&self.subscriptions);
+                    subscriptions.all = false;
+                    subscriptions.guilds.clear();
+                }
+                self.audio_bus.deactivate_all(&self.name);
             }
             Some(Target::Guild(id)) => {
                 locked(&self.subscriptions).guilds.remove(&id);
+                self.audio_bus.deactivate_guild(&self.name, id);
             }
             None => {
                 tracing::warn!(plugin = %self.name, "ignoring invalid audio.unsubscribe guildId");
@@ -278,6 +287,7 @@ async fn run_forwarder(
             }
         }
     }
+    plugin.audio_bus.deactivate_plugin(&name);
 }
 
 fn spawn_writer(

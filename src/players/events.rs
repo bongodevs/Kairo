@@ -216,6 +216,10 @@ impl GuildPlayer {
                 "track": wire_track,
             })
             .to_string();
+            self.emit_plugin_event(
+                "track.start",
+                json!({ "track": wire_track, "position": pos_ms }),
+            );
             self.send_lifecycle(msg).await;
         }
     }
@@ -232,6 +236,7 @@ impl GuildPlayer {
                 "reason": reason,
             })
             .to_string();
+            self.emit_plugin_event("track.end", json!({ "track": wire_track, "reason": reason }));
             self.send_lifecycle(msg).await;
         }
     }
@@ -253,6 +258,10 @@ impl GuildPlayer {
                 },
             })
             .to_string();
+            self.emit_plugin_event(
+                "track.exception",
+                json!({ "track": wire_track, "message": message }),
+            );
             self.send_lifecycle(payload).await;
         }
     }
@@ -270,6 +279,10 @@ impl GuildPlayer {
                 "thresholdMs": threshold_ms,
             })
             .to_string();
+            self.emit_plugin_event(
+                "track.stuck",
+                json!({ "track": wire_track, "position": pos_ms, "thresholdMs": threshold_ms }),
+            );
             self.send_lifecycle(payload).await;
         }
     }
@@ -330,6 +343,7 @@ mod tests {
             frame_buffer_duration: Duration::from_secs(5),
             start: Instant::now(),
             stuck_threshold: Duration::from_millis(120),
+            plugins: std::sync::Weak::new(),
         };
         let player = GuildPlayer::new(GuildId::parse("1").unwrap(), runtime);
         let track = TrackBuilder::new(
@@ -434,6 +448,7 @@ mod tests {
                 frame_buffer_duration: Duration::from_secs(5),
                 start: Instant::now(),
                 stuck_threshold: Duration::from_secs(2),
+                plugins: std::sync::Weak::new(),
             };
             let guild_id = GuildId::parse(&(g + 100).to_string()).unwrap();
             let player = GuildPlayer::new(guild_id, runtime);

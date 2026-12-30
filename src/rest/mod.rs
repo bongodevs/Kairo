@@ -1,6 +1,8 @@
 pub(crate) mod error;
 pub(crate) mod players;
+pub(crate) mod plugins;
 pub(crate) mod routes;
+pub(crate) mod streams;
 pub(crate) mod tracks;
 
 use std::net::SocketAddr;

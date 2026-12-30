@@ -24,11 +24,15 @@ pub struct Config {
     pub lyrics: LyricsConfig,
     pub crossfade: CrossfadeConfig,
     pub plugins: Vec<PluginConfig>,
+    #[serde(alias = "pluginsDir")]
+    pub plugins_dir: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PluginConfig {
+    /// Native Rust plugin without the `kairo_` prefix, e.g. `libexample.so`.
+    pub path: Option<String>,
     pub name: String,
     pub command: String,
     pub args: Vec<String>,
@@ -41,6 +45,7 @@ pub struct PluginConfig {
 impl Default for PluginConfig {
     fn default() -> Self {
         Self {
+            path: None,
             name: String::new(),
             command: String::new(),
             args: Vec::new(),

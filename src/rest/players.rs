@@ -4,6 +4,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::sync::Arc;
 
 use kairo_core::track::Track;
 use kairo_sources::LoadOutcome;
@@ -201,7 +202,24 @@ pub(crate) async fn update_player(
             return (StatusCode::BAD_REQUEST, msg).into_response();
         }
         match filters.into_parts() {
-            Ok(parts) => Some(parts),
+            Ok((filters, wire)) => {
+                if let Some(map) = wire.get("pluginFilters").and_then(Value::as_object) {
+                    for name in map.keys() {
+                        if matches!(
+                            name.as_str(),
+                            "high-pass" | "low-pass" | "normalization" | "echo"
+                        ) {
+                            continue;
+                        }
+                        if state.plugins.has_plugin_filter(name).is_none() {
+                            let msg = format!("Unknown plugin filter: {name}");
+                            tracing::warn!(guild = %guild_id, %msg, "player update rejected");
+                            return (StatusCode::BAD_REQUEST, msg).into_response();
+                        }
+                    }
+                }
+                Some((filters, wire))
+            }
             Err(msg) => {
                 tracing::warn!(guild = %guild_id, %msg, "player update invalid filters");
                 return (StatusCode::BAD_REQUEST, msg).into_response();
@@ -236,6 +254,7 @@ pub(crate) async fn update_player(
         frame_buffer_duration: state.frame_buffer_duration,
         start: state.start,
         stuck_threshold: state.stuck_threshold,
+        plugins: Arc::downgrade(&state.plugins),
     };
     let Some(player) = state.sessions.get_or_create_player(&session_id, guild_id, runtime) else {
         return (StatusCode::NOT_FOUND, "Session not found").into_response();
@@ -412,9 +431,20 @@ async fn load_or_decode_track(
         }
     } else if let Some(ident) = identifier {
         match state.sources.load(&ident).await {
-            LoadOutcome::Track(t) => t,
-            LoadOutcome::Search(mut list) if !list.is_empty() => list.remove(0),
-            LoadOutcome::Playlist(p) if !p.tracks().is_empty() => p.tracks()[0].make_clone(),
+            LoadOutcome::Track(mut t) => {
+                state.plugins.modify_track_plugin_info(&mut t);
+                t
+            }
+            LoadOutcome::Search(mut list) if !list.is_empty() => {
+                let mut t = list.remove(0);
+                state.plugins.modify_track_plugin_info(&mut t);
+                t
+            }
+            LoadOutcome::Playlist(p) if !p.tracks().is_empty() => {
+                let mut t = p.tracks()[0].make_clone();
+                state.plugins.modify_track_plugin_info(&mut t);
+                t
+            }
             LoadOutcome::Search(_) | LoadOutcome::Playlist(_) | LoadOutcome::Empty => {
                 return TrackAction::Error(StatusCode::BAD_REQUEST, String::from("No track found"));
             }

@@ -26,6 +26,7 @@ pub(crate) async fn render_prometheus(state: &AppState) -> String {
     write_players(&mut out, players, playing_players, &summary, m);
     write_voice(&mut out, &summary, &sched, &worker_stats, m);
     write_sources(&mut out, &summary, m);
+    write_plugins(&mut out, state, m);
     metric(&mut out, "kairo_scraped_timestamp_ms", "gauge", now_millis());
     out
 }
@@ -267,5 +268,56 @@ fn write_source_counter(
     let _ = writeln!(out, "# TYPE {name} counter");
     for (source, count) in entries {
         let _ = writeln!(out, "{name}{{source=\"{source}\"}} {count}");
+    }
+}
+
+fn write_plugins(out: &mut String, state: &AppState, m: &AppMetrics) {
+    metric(out, "kairo_plugin_streams_active", "gauge", state.streams.active_count());
+    metric(
+        out,
+        "kairo_plugin_streams_created_total",
+        "counter",
+        m.streams_created.load(Ordering::Relaxed),
+    );
+    metric(
+        out,
+        "kairo_plugin_stream_frames_total",
+        "counter",
+        m.stream_frames.load(Ordering::Relaxed),
+    );
+    metric(
+        out,
+        "kairo_plugin_stream_backpressure_total",
+        "counter",
+        m.stream_backpressure.load(Ordering::Relaxed),
+    );
+    metric(
+        out,
+        "kairo_plugin_streams_dropped_total",
+        "counter",
+        m.streams_dropped.load(Ordering::Relaxed),
+    );
+    metric(
+        out,
+        "kairo_plugin_rest_requests_total",
+        "counter",
+        m.plugin_rest_requests.load(Ordering::Relaxed),
+    );
+    metric(
+        out,
+        "kairo_plugin_rest_errors_total",
+        "counter",
+        m.plugin_rest_errors.load(Ordering::Relaxed),
+    );
+    let _ = writeln!(out, "# TYPE kairo_plugin_loaded gauge");
+    for plugin in state.plugins.info() {
+        let caps = plugin.capabilities.join(",");
+        let _ = writeln!(
+            out,
+            "kairo_plugin_loaded{{plugin=\"{}\",version=\"{}\",capabilities=\"{}\"}} 1",
+            escape_label(&plugin.name),
+            escape_label(&plugin.version),
+            escape_label(&caps),
+        );
     }
 }

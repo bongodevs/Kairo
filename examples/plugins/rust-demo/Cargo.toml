@@ -1,0 +1,15 @@
+[package]
+name = "kairo-plugin-demo"
+version = "1.0.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
+kairo-plugin-api = { path = "../../../crates/plugin-api" }
+serde_json = "1"
+
+[lints]
+workspace = true

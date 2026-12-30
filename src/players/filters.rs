@@ -167,10 +167,9 @@ impl FiltersUpdate {
         let cutoff_low_pass = parse_plugin::<Pass>(&self.plugin_filters, "low-pass")?;
         let normalization = parse_plugin::<Normalization>(&self.plugin_filters, "normalization")?;
         let echo = parse_plugin::<Echo>(&self.plugin_filters, "echo")?;
-        self.plugin_filters.retain(|name, value| {
-            !value.is_null()
-                && matches!(name.as_str(), "high-pass" | "low-pass" | "normalization" | "echo")
-        });
+        // Keep every non-null entry: the built-ins above map to core filters, while
+        // remaining keys are plugin filter extensions resolved by PluginManager.
+        self.plugin_filters.retain(|_, value| !value.is_null());
         let wire = serde_json::to_value(&self)
             .ok()
             .and_then(|v| v.as_object().cloned())
@@ -467,5 +466,25 @@ struct Echo {
 impl From<Echo> for EchoConfig {
     fn from(v: Echo) -> Self {
         Self { length_seconds: v.echo_length, decay: v.decay }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn keeps_plugin_filter_entries_in_wire() {
+        let update: FiltersUpdate = serde_json::from_value(json!({
+            "pluginFilters": { "demoGain": { "gain": 0.5 }, "high-pass": { "cutoffHz": 100, "boost": 1.0 } }
+        }))
+        .expect("filters json");
+        let (filters, wire) = update.into_parts().expect("parts");
+        assert!(filters.high_pass.is_some());
+        let map =
+            wire.get("pluginFilters").and_then(Value::as_object).expect("pluginFilters wire map");
+        assert_eq!(map.get("demoGain"), Some(&json!({ "gain": 0.5 })));
+        assert!(map.contains_key("high-pass"));
     }
 }

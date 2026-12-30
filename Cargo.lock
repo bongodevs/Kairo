@@ -1946,12 +1946,17 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "futures-util",
  "getrandom 0.3.4",
  "kairo-core",
  "kairo-filter",
+ "kairo-plugin-api",
  "kairo-sources",
+ "libloading",
+ "regex",
  "reqwest 0.13.5",
+ "rubato",
  "rustls 0.23.46",
  "rustls-rustcrypto",
  "semver",
@@ -1985,6 +1990,24 @@ dependencies = [
  "kairo-core",
  "songbird",
  "wsola",
+]
+
+[[package]]
+name = "kairo-plugin-api"
+version = "4.9.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kairo-plugin-demo"
+version = "1.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "kairo-plugin-api",
+ "serde_json",
 ]
 
 [[package]]
@@ -2241,6 +2264,16 @@ checksum = "812e4fa89f3f5e34b47f928b22b1b78395a0d4ec23b1f583db635f128159d65f"
 dependencies = [
  "libcrux-secrets",
  "rand 0.9.5",
+]
+
+[[package]]
+name = "libloading"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
+dependencies = [
+ "cfg-if",
+ "windows-link",
 ]
 
 [[package]]

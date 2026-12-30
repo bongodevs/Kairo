@@ -1,4 +1,5 @@
-#![forbid(unsafe_code)]
+#![recursion_limit = "256"]
+#![deny(unsafe_code)]
 
 pub mod config;
 pub mod telemetry;

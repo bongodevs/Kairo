@@ -22,6 +22,7 @@ use super::events::{
 use super::filters::active_filter_mask;
 pub(crate) use super::settings::{CrossfadeSettings, PlayerRuntime, PlayerSnapshot, VoiceState};
 use super::transition::{ActiveTrack, FadeState, PreparedNext, StuckState, TrackInit};
+use crate::plugins::filters::PluginFilterChain;
 use crate::telemetry::metrics::{TelemetrySummary, intern_source, voice_region};
 use crate::utils::locked;
 
@@ -44,6 +45,7 @@ pub(crate) struct GuildPlayer {
     voice: Mutex<VoiceState>,
     filters: Mutex<Filters>,
     filters_wire: Mutex<Map<String, Value>>,
+    pending_filters: Mutex<Option<Vec<Box<dyn songbird::driver::AudioFilter>>>>,
 }
 
 impl GuildPlayer {
@@ -69,7 +71,32 @@ impl GuildPlayer {
             voice: Mutex::new(VoiceState::default()),
             filters: Mutex::new(Filters::default()),
             filters_wire: Mutex::new(filters_wire),
+            pending_filters: Mutex::new(None),
         })
+    }
+
+    pub(crate) fn session_id(&self) -> &str {
+        &self.runtime.session_id
+    }
+
+    pub(crate) fn emit_plugin_event(&self, event: &str, data: Value) {
+        let Some(plugins) = self.runtime.plugins.upgrade() else {
+            return;
+        };
+        let payload = match data {
+            Value::Object(mut map) => {
+                map.insert(
+                    String::from("sessionId"),
+                    Value::String(self.runtime.session_id.clone()),
+                );
+                map.insert(String::from("guildId"), Value::String(self.guild_id.to_string()));
+                Value::Object(map)
+            }
+            other => {
+                serde_json::json!({ "sessionId": self.runtime.session_id, "guildId": self.guild_id.to_string(), "data": other })
+            }
+        };
+        plugins.emit_event(event, payload);
     }
 
     pub(crate) fn guild_id(&self) -> GuildId {
@@ -360,14 +387,24 @@ impl GuildPlayer {
                 .scheduler(self.runtime.scheduler.clone());
             let mut driver = Driver::new(cfg);
             driver.set_bitrate(self.runtime.bitrate);
-            let audio_bus = Arc::clone(&self.runtime.audio_bus);
             let guild_id = self.guild_id.get();
-            driver.set_audio_tap(Some(Arc::new(move |pcm: &[f32], channels: u16| {
-                audio_bus.publish(guild_id, pcm, channels);
+            // Install the tap permanently; AudioTap::is_active gates it on live
+            // subscriptions so an idle tap adds no decode/encode and keeps upstream
+            // Opus passthrough intact.
+            let audio_bus = Arc::clone(&self.runtime.audio_bus);
+            driver.set_audio_tap(Some(Arc::new(crate::plugins::GuildAudioTap {
+                bus: audio_bus,
+                guild_id,
             })));
             let filters = *locked(&self.filters);
-            if let Ok(chain) = KairoFilterChain::with_tape(filters, Some(Arc::clone(&self.tape))) {
-                driver.set_filters(vec![Box::new(chain)]);
+            let wire = locked(&self.filters_wire).clone();
+            // Reuse chains built while no driver existed so plugin filter instances
+            // are not duplicated or prematurely destroyed.
+            let chains = locked(&self.pending_filters)
+                .take()
+                .unwrap_or_else(|| self.build_filter_chains(filters, &wire));
+            if !chains.is_empty() {
+                driver.set_filters(chains);
             }
             driver.add_global_event(
                 Event::Core(CoreEvent::DriverConnect),
@@ -617,17 +654,56 @@ impl GuildPlayer {
         }
     }
 
+    fn build_filter_chains(
+        &self,
+        filters: Filters,
+        wire: &Map<String, Value>,
+    ) -> Vec<Box<dyn songbird::driver::AudioFilter>> {
+        let mut chains: Vec<Box<dyn songbird::driver::AudioFilter>> = Vec::new();
+        if let Ok(chain) = KairoFilterChain::with_tape(filters, Some(Arc::clone(&self.tape))) {
+            chains.push(Box::new(chain));
+        }
+        if let Some(plugins) = self.runtime.plugins.upgrade()
+            && let Some(map) = wire.get("pluginFilters").and_then(Value::as_object)
+        {
+            let mut instances = Vec::new();
+            for (name, value) in map {
+                if value.is_null() {
+                    continue;
+                }
+                if let Some(instance) = plugins.create_filter_instance(
+                    &self.runtime.session_id,
+                    self.guild_id.get(),
+                    name,
+                    value.clone(),
+                ) {
+                    instances.push(instance);
+                }
+            }
+            if !instances.is_empty() {
+                chains.push(Box::new(PluginFilterChain::new(plugins, instances)));
+            }
+        }
+        chains
+    }
+
     pub(crate) fn set_filters(
         &self,
         filters: Filters,
         wire: Map<String, Value>,
     ) -> Result<(), String> {
-        let chain = KairoFilterChain::with_tape(filters, Some(Arc::clone(&self.tape)))
-            .map_err(|e| e.to_string())?;
+        if KairoFilterChain::with_tape(filters, Some(Arc::clone(&self.tape))).is_err() {
+            return Err(String::from("invalid filter configuration"));
+        }
+        let chains = self.build_filter_chains(filters, &wire);
         *locked(&self.filters) = filters;
         *locked(&self.filters_wire) = wire;
         if let Some(driver) = locked(&self.driver).as_mut() {
-            driver.set_filters(vec![Box::new(chain)]);
+            *locked(&self.pending_filters) = None;
+            driver.set_filters(chains);
+        } else {
+            // Keep filter instances (and their plugin handles) alive until a driver exists.
+            *locked(&self.pending_filters) = Some(chains);
         }
         Ok(())
     }
@@ -637,6 +713,7 @@ impl GuildPlayer {
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.clear_prepared();
         self.clear_fade("cleanup").await;
+        *locked(&self.pending_filters) = None;
         *locked(&self.next_track) = None;
         self.tape.set_options(None);
         if let Some(active) = locked(&self.current).take() {

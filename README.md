@@ -76,11 +76,12 @@ curl -H 'Authorization: youshallnotpass' http://localhost:2333/v4/info
 
 ## Plugins
 
-Kairo can spawn external plugin processes that subscribe to the mixed audio of
-any guild, without needing a Discord voice connection. See
-[`PLUGINS.md`](PLUGINS.md) for the protocol and configuration, and
-[`examples/plugins/audio-recorder.mjs`](examples/plugins/audio-recorder.mjs)
-for a minimal Node.js plugin.
+Kairo supports in-process Rust plugins (cdylibs, no JVM) covering sources, container probes, filters,
+custom REST routes/interceptors, track/playlist `pluginInfo` modifiers, player/session/server handles,
+event hooks and the headless WebM/Opus `/v4/streams` MediaStream API. The original external process
+plugin protocol (v1) remains fully supported, so [`examples/plugins/audio-recorder.mjs`](examples/plugins/audio-recorder.mjs)
+keeps working unchanged. See [`PLUGINS.md`](PLUGINS.md), the reference plugin
+[`examples/plugins/rust-demo`](examples/plugins/rust-demo), and the config snippet in [`config.toml`](config.toml).
 
 ## Configuration
 

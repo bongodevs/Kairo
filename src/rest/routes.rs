@@ -42,9 +42,14 @@ struct GitInfo {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct PluginMeta {
     name: String,
     version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_version: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capabilities: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
@@ -82,12 +87,26 @@ pub(crate) async fn info(State(state): State<AppState>) -> Json<InfoResponse> {
         jvm: String::from("n/a"),
         lavaplayer: String::from("n/a"),
         source_managers: state.sources.source_names(),
-        filters: state.filter_policy.enabled_names().map(str::to_owned).collect(),
+        filters: {
+            let mut filters: Vec<String> =
+                state.filter_policy.enabled_names().map(str::to_owned).collect();
+            for name in state.plugins.plugin_filter_names() {
+                if !filters.contains(&name) {
+                    filters.push(name);
+                }
+            }
+            filters
+        },
         plugins: state
             .plugins
             .info()
             .into_iter()
-            .map(|plugin| PluginMeta { name: plugin.name, version: plugin.version })
+            .map(|plugin| PluginMeta {
+                name: plugin.name,
+                version: plugin.version,
+                api_version: plugin.api_version,
+                capabilities: Some(plugin.capabilities),
+            })
             .collect(),
     })
 }
@@ -160,7 +179,8 @@ pub(crate) async fn loadtracks(
     let guessed_source = state.sources.source_for_identifier(&query.identifier).unwrap_or("none");
     let outcome = state.sources.load(&query.identifier).await;
     let res = match outcome {
-        LoadOutcome::Track(track) => {
+        LoadOutcome::Track(mut track) => {
+            state.plugins.modify_track_plugin_info(&mut track);
             let source = track.info().map_or("unknown", |i| i.source_name.as_str()).to_owned();
             match encode_track(&track, &state.codecs) {
                 Ok(t) => {
@@ -184,6 +204,17 @@ pub(crate) async fn loadtracks(
         LoadOutcome::Playlist(playlist) => {
             let source = first_source(playlist.tracks());
             state.metrics.record_load(&source, "playlist");
+            let name = playlist.name().to_owned();
+            let selected = playlist.selected_track_index();
+            let mut tracks = playlist.into_tracks();
+            for track in &mut tracks {
+                state.plugins.modify_track_plugin_info(track);
+            }
+            let mut playlist = kairo_core::track::Playlist::new(name, tracks);
+            if let Some(index) = selected {
+                let _ = playlist.set_selected_track(index);
+            }
+            let playlist = state.plugins.modify_playlist_plugin_info(playlist);
             let tracks = encode_all(playlist.tracks(), &state.codecs);
             let selected_track =
                 playlist.selected_track_index().and_then(|i| i32::try_from(i).ok()).unwrap_or(-1);
@@ -191,13 +222,16 @@ pub(crate) async fn loadtracks(
                 load_type: "playlist",
                 data: Some(LoadData::Playlist(PlaylistResponse {
                     info: PlaylistInfo { name: playlist.name().to_owned(), selected_track },
-                    plugin_info: Map::new(),
+                    plugin_info: playlist.plugin_info().clone(),
                     tracks,
                 })),
             }
         }
-        LoadOutcome::Search(list) => {
+        LoadOutcome::Search(mut list) => {
             let source = first_source(&list);
+            for track in &mut list {
+                state.plugins.modify_track_plugin_info(track);
+            }
             let tracks = encode_all(&list, &state.codecs);
             if tracks.is_empty() {
                 state.metrics.record_load(&source, "empty");
@@ -276,7 +310,7 @@ pub(crate) async fn decodetrack(
     let Some(encoded) = query.encoded_track.or(query.track) else {
         return (StatusCode::BAD_REQUEST, "No track to decode provided").into_response();
     };
-    match decode_response(&encoded, &state.codecs) {
+    match decode_response(&encoded, &state.codecs, &state.plugins) {
         Some(res) => Json(res).into_response(),
         None => decode_failed(),
     }
@@ -291,7 +325,7 @@ pub(crate) async fn decodetracks(
     }
     let mut out = Vec::with_capacity(encoded_tracks.len());
     for encoded in &encoded_tracks {
-        let Some(res) = decode_response(encoded, &state.codecs) else {
+        let Some(res) = decode_response(encoded, &state.codecs, &state.plugins) else {
             return decode_failed();
         };
         out.push(res);
@@ -369,8 +403,13 @@ fn encode_all(tracks: &[Track], codecs: &TrackCodecs) -> Vec<TrackResponse> {
     tracks.iter().filter_map(|t| encode_track(t, codecs).ok()).collect()
 }
 
-fn decode_response(encoded: &str, codecs: &TrackCodecs) -> Option<TrackResponse> {
-    let track = decode_track(encoded, codecs).ok()?;
+fn decode_response(
+    encoded: &str,
+    codecs: &TrackCodecs,
+    plugins: &crate::plugins::PluginManager,
+) -> Option<TrackResponse> {
+    let mut track = decode_track(encoded, codecs).ok()?;
+    plugins.modify_track_plugin_info(&mut track);
     let snap = track.snapshot(track.initial_position());
     track_to_response(encoded, &snap).ok()
 }
