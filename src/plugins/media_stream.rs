@@ -454,6 +454,7 @@ fn run_stream(
     let mut parser = Parser::new();
     let mut pcm_acc: Vec<f32> = Vec::with_capacity(FRAME_INTERLEAVED * 2);
     let mut frame_index: u64 = 0;
+    let mut stalled = false;
     let start = Instant::now();
     let Some(parsed) = input.parsed_mut() else {
         return Err(String::from("input is not parsed"));
@@ -524,6 +525,13 @@ fn run_stream(
                 let deadline = start + Duration::from_millis(paced_index.saturating_mul(20));
                 if let Some(wait) = deadline.checked_duration_since(Instant::now()) {
                     std::thread::sleep(wait);
+                }
+                let late = Instant::now().saturating_duration_since(deadline);
+                if late < Duration::from_millis(60) {
+                    stalled = false;
+                } else if !stalled {
+                    stalled = true;
+                    tracing::warn!("media stream frame {frame_index} late by {late:?}");
                 }
             }
         }
