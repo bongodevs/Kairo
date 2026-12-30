@@ -229,11 +229,6 @@ impl GuildPlayer {
         *locked(&self.crossfade_override) = override_opts;
     }
 
-    pub(crate) fn set_next_track(&self, track: Option<Track>) {
-        self.clear_prepared();
-        *locked(&self.next_track) = track;
-    }
-
     pub(crate) fn set_tape(&self, options: Option<TapeOptions>) {
         self.tape.set_options(options);
         if let Some(opts) = options {

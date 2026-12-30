@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kairo_core::track::Track;
 use kairo_filter::{CrossfadeCurve, CrossfadeOptions};
@@ -97,6 +97,7 @@ pub(super) struct TrackInit<'a> {
 
 pub(super) struct PreparedNext {
     pub(super) generation: u64,
+    refresh_at: Option<Instant>,
     task: JoinHandle<()>,
     slot: OpenSlot,
 }
@@ -278,16 +279,57 @@ impl GuildPlayer {
         if guard.as_ref().is_some_and(|p| p.generation == generation) { guard.take() } else { None }
     }
 
-    fn prefetch_next(&self, generation: u64) {
-        if locked(&self.prepared_next).as_ref().is_some_and(|p| p.generation == generation) {
+    pub(crate) fn set_next_track(&self, track: Option<Track>) {
+        let fade = locked(&self.fade_state);
+        {
+            let mut next = locked(&self.next_track);
+            self.clear_prepared();
+            *next = track;
+        }
+        if !self.effective_crossfade_options().is_some_and(|o| o.manual_duration_ms > 0) {
             return;
         }
-        let Some(next) = locked(&self.next_track).as_ref().map(Track::make_clone) else {
+        let generation = match &*fade {
+            FadeState::Active(fade) => {
+                track_end_ms(&fade.in_track, None).map(|_| fade.in_generation)
+            }
+            FadeState::Idle => locked(&self.current).as_ref().and_then(|current| {
+                track_end_ms(&current.track, *locked(&current.end_ms)).map(|_| current.generation)
+            }),
+            FadeState::Pending(_) => None,
+        };
+        if let Some(generation) = generation {
+            self.prefetch_next(generation, true);
+        }
+    }
+
+    fn prefetch_next(&self, generation: u64, early: bool) {
+        let next = locked(&self.next_track);
+        let Some(next) = next.as_ref() else {
             return;
         };
-        self.clear_prepared();
-        let (slot, task) = open_in_background(Arc::clone(&self.runtime.sources), next);
-        *locked(&self.prepared_next) = Some(PreparedNext { generation, task, slot });
+        if early && !next.info().is_some_and(|info| !info.is_stream && info.length.is_some()) {
+            return;
+        }
+        let mut prepared = locked(&self.prepared_next);
+        if let Some(prep) = prepared.as_mut().filter(|p| p.generation == generation) {
+            if early || prep.refresh_at.is_none() {
+                return;
+            }
+            let failed =
+                prep.slot.try_lock().is_ok_and(|slot| slot.as_ref().is_some_and(Result::is_err));
+            if !failed && prep.refresh_at.is_some_and(|at| Instant::now() < at) {
+                prep.refresh_at = None;
+                return;
+            }
+        }
+        if let Some(stale) = prepared.take() {
+            stale.task.abort();
+        }
+        let (slot, task) = open_in_background(Arc::clone(&self.runtime.sources), next.make_clone());
+        // Refresh an early-opened stream at the usual automatic prefetch window.
+        let refresh_at = early.then(|| Instant::now() + Duration::from_millis(PREFETCH_LEAD_MS));
+        *prepared = Some(PreparedNext { generation, refresh_at, task, slot });
     }
 
     pub(crate) async fn transition_now(self: &Arc<Self>) -> Result<(), String> {
@@ -305,6 +347,7 @@ impl GuildPlayer {
                 FadeState::Pending(pending) if pending.out_generation == current.generation => {
                     let prep = PreparedNext {
                         generation: current.generation,
+                        refresh_at: None,
                         task: pending.task,
                         slot: pending.slot,
                     };
@@ -352,7 +395,7 @@ impl GuildPlayer {
         }
 
         if !is_crossfade || pos_ms < trigger_ms {
-            self.prefetch_next(generation);
+            self.prefetch_next(generation, false);
             return;
         }
 
