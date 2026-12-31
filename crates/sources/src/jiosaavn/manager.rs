@@ -302,25 +302,31 @@ impl AudioSource for JioSaavnSource {
         let Some(RouteKind::Search(term)) = router::route(query).map(|r| r.kind) else {
             return Ok(None);
         };
-        let mut out = if types.contains(SearchType::Album)
-            || types.contains(SearchType::Artist)
-            || types.contains(SearchType::Playlist)
-        {
-            let data: Value = self
-                .api_get(
-                    "autocomplete.get",
-                    &[("api_version", "4"), ("ctx", "web6dot0"), ("query", term.as_str())],
-                )
-                .await?;
-            model::parse_autocomplete_stubs(&data, types)
-        } else {
-            AudioSearchResult::default()
-        };
+        let mut out = AudioSearchResult::default();
         if types.contains(SearchType::Track) {
             let response: ApiResponse = self
                 .api_get("search.getResults", &[("includeMetaTags", "1"), ("q", term.as_str())])
                 .await?;
             out.tracks = model::tracks(response.results, false, false)?;
+        }
+        let params = [
+            ("api_version", "4"),
+            ("ctx", "web6dot0"),
+            ("q", term.as_str()),
+            ("p", "1"),
+            ("n", "10"),
+        ];
+        if types.contains(SearchType::Album) {
+            let data: Value = self.api_get("search.getAlbumResults", &params).await?;
+            out.albums = model::parse_album_stubs(&data);
+        }
+        if types.contains(SearchType::Artist) {
+            let data: Value = self.api_get("search.getArtistResults", &params).await?;
+            out.artists = model::parse_artist_stubs(&data);
+        }
+        if types.contains(SearchType::Playlist) {
+            let data: Value = self.api_get("search.getPlaylistResults", &params).await?;
+            out.playlists = model::parse_playlist_stubs(&data);
         }
         Ok(Some(out))
     }
