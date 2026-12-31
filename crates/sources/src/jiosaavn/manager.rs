@@ -291,6 +291,40 @@ impl AudioSource for JioSaavnSource {
         self.resolve(identifier).await
     }
 
+    async fn load_search(
+        &self,
+        query: &str,
+        types: crate::search::SearchTypes,
+        _ctx: &SourceContext,
+    ) -> Result<Option<crate::search::AudioSearchResult>, String> {
+        use crate::search::{AudioSearchResult, SearchType};
+
+        let Some(RouteKind::Search(term)) = router::route(query).map(|r| r.kind) else {
+            return Ok(None);
+        };
+        let mut out = if types.contains(SearchType::Album)
+            || types.contains(SearchType::Artist)
+            || types.contains(SearchType::Playlist)
+        {
+            let data: Value = self
+                .api_get(
+                    "autocomplete.get",
+                    &[("api_version", "4"), ("ctx", "web6dot0"), ("query", term.as_str())],
+                )
+                .await?;
+            model::parse_autocomplete_stubs(&data, types)
+        } else {
+            AudioSearchResult::default()
+        };
+        if types.contains(SearchType::Track) {
+            let response: ApiResponse = self
+                .api_get("search.getResults", &[("includeMetaTags", "1"), ("q", term.as_str())])
+                .await?;
+            out.tracks = model::tracks(response.results, false, false)?;
+        }
+        Ok(Some(out))
+    }
+
     async fn open(&self, track: &Track, ctx: &SourceContext) -> Result<Input, String> {
         let url = self.open_url(track).await?;
         Ok(ctx.http_input(&url))

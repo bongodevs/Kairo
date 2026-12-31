@@ -19,6 +19,7 @@ pub mod nico;
 pub mod pandora;
 pub mod qobuz;
 pub mod reddit;
+pub mod search;
 pub mod soundcloud;
 pub mod spotify;
 pub mod telegram;
@@ -52,6 +53,7 @@ pub use self::config::{
 };
 use self::lyrics::SourceLyricsHandles;
 pub use self::lyrics::{AudioLyrics, LyricsLine, LyricsRegistry};
+pub use self::search::{AudioSearchResult, SearchText, SearchType, SearchTypes};
 pub use self::source::{AudioSource, LoadOutcome, SourceContext};
 
 /// Registry managing all active `AudioSource` backends and their shared transport context.
@@ -228,6 +230,23 @@ impl SourceRegistry {
             }
         }
         LoadOutcome::Empty
+    }
+
+    pub async fn load_search(
+        &self,
+        query: &str,
+        types: SearchTypes,
+    ) -> Result<Option<AudioSearchResult>, String> {
+        for source in &self.sources {
+            if !source.can_handle(query) {
+                continue;
+            }
+            if let Some(result) = source.load_search(query, types, &self.ctx).await? {
+                let filtered = result.filter_types(types);
+                return Ok((!filtered.is_empty()).then_some(filtered));
+            }
+        }
+        Ok(None)
     }
 
     pub async fn open_input(&self, track: &Track) -> Result<Input, String> {

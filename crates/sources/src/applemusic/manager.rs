@@ -389,6 +389,51 @@ impl AudioSource for AppleMusicSource {
         self.resolve(identifier).await
     }
 
+    async fn load_search(
+        &self,
+        query: &str,
+        types: crate::search::SearchTypes,
+        _ctx: &SourceContext,
+    ) -> Result<Option<crate::search::AudioSearchResult>, String> {
+        use crate::search::SearchType;
+
+        let Some(RouteKind::Search(term)) = router::route(query).map(|r| r.kind) else {
+            return Ok(None);
+        };
+        let mut kinds = Vec::new();
+        if types.contains(SearchType::Text) {
+            kinds.push("terms");
+        }
+        let mut api_types = Vec::new();
+        for (kind, name) in [
+            (SearchType::Track, "songs"),
+            (SearchType::Album, "albums"),
+            (SearchType::Artist, "artists"),
+            (SearchType::Playlist, "playlists"),
+        ] {
+            if types.contains(kind) {
+                api_types.push(name);
+            }
+        }
+        if !api_types.is_empty() {
+            kinds.push("topResults");
+        }
+        let mut path = format!(
+            "catalog/{}/search/suggestions?term={}&extend=artistUrl&kinds={}",
+            self.country_code,
+            encode_uri_component(&term),
+            kinds.join(",")
+        );
+        if !api_types.is_empty() {
+            path.push_str("&types=");
+            path.push_str(&api_types.join(","));
+        }
+        let Some(data) = self.get_json(&path).await? else {
+            return Ok(None);
+        };
+        Ok(Some(model::parse_search_suggestions(&data, types)))
+    }
+
     async fn open(&self, _track: &Track, _ctx: &SourceContext) -> Result<Input, String> {
         Err(String::from("applemusic tracks require mirror playback via SourceRegistry"))
     }

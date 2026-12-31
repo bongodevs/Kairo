@@ -8,6 +8,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::common::{self, ExtendedMeta, TrackSpec};
+use crate::search::{AudioSearchResult, SearchText, SearchType, SearchTypes, collection_stub};
 
 pub(crate) const SOURCE: &str = "applemusic";
 pub(crate) const PREVIEW_LENGTH_MS: u64 = 30_000;
@@ -129,4 +130,79 @@ pub(crate) fn parse_track(
             is_preview: preview,
         },
     }))
+}
+
+pub(crate) fn parse_search_suggestions(data: &Value, types: SearchTypes) -> AudioSearchResult {
+    let mut out = AudioSearchResult::default();
+    let Some(suggestions) = data.pointer("/results/suggestions").and_then(Value::as_array) else {
+        return out;
+    };
+    let empty_covers = HashMap::new();
+    for entry in suggestions {
+        if entry.get("kind").and_then(Value::as_str) == Some("terms") {
+            if types.contains(SearchType::Text)
+                && let Some(term) = entry.get("searchTerm").and_then(Value::as_str)
+            {
+                out.texts.push(SearchText::new(term));
+            }
+            continue;
+        }
+        let Some(content) = entry.get("content") else {
+            continue;
+        };
+        let Some(attrs) = content.get("attributes") else {
+            continue;
+        };
+        let content_type = content.get("type").and_then(Value::as_str).unwrap_or_default();
+        let url = attrs.get("url").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let artwork = artwork_url(attrs.get("artwork"));
+        let name = attrs.get("name").and_then(Value::as_str).unwrap_or_default();
+        match content_type {
+            "songs" if types.contains(SearchType::Track) => {
+                if let Some(track) = parse_track(content, false, &empty_covers, None) {
+                    out.tracks.push(track);
+                }
+            }
+            "albums" if types.contains(SearchType::Album) => {
+                let author = attrs.get("artistName").and_then(Value::as_str).map(str::to_owned);
+                let total = attrs.get("trackCount").and_then(Value::as_u64);
+                out.albums.push(collection_stub(
+                    "album",
+                    name.to_owned(),
+                    url,
+                    artwork,
+                    author,
+                    total,
+                ));
+            }
+            "artists" if types.contains(SearchType::Artist) => {
+                out.artists.push(collection_stub(
+                    "artist",
+                    format!("{name}'s Top Tracks"),
+                    url,
+                    artwork,
+                    (!name.is_empty()).then(|| name.to_owned()),
+                    None,
+                ));
+            }
+            "playlists" if types.contains(SearchType::Playlist) => {
+                let author = attrs
+                    .pointer("/data/0/attributes/curatorName")
+                    .or_else(|| attrs.get("curatorName"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let total = attrs.get("trackCount").and_then(Value::as_u64);
+                out.playlists.push(collection_stub(
+                    "playlist",
+                    name.to_owned(),
+                    url,
+                    artwork,
+                    author,
+                    total,
+                ));
+            }
+            _ => {}
+        }
+    }
+    out
 }

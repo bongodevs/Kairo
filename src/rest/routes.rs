@@ -8,9 +8,9 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use kairo_core::track::Track;
 use kairo_core::track::codec::TrackCodecs;
-use kairo_sources::LoadOutcome;
+use kairo_core::track::{Playlist, Track};
+use kairo_sources::{LoadOutcome, SearchTypes};
 
 use super::tracks::{TrackResponse, decode_track, encode_track, to_response as track_to_response};
 use super::{ApiJson, ApiQuery};
@@ -227,6 +227,65 @@ pub(crate) async fn loadtracks(
 }
 
 #[derive(Debug, Deserialize)]
+pub(crate) struct LoadSearchQuery {
+    query: String,
+    #[serde(default)]
+    types: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct SearchTextResponse {
+    text: String,
+    plugin: Map<String, Value>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SearchResponse {
+    tracks: Vec<TrackResponse>,
+    albums: Vec<PlaylistResponse>,
+    artists: Vec<PlaylistResponse>,
+    playlists: Vec<PlaylistResponse>,
+    texts: Vec<SearchTextResponse>,
+    plugin: Map<String, Value>,
+}
+
+pub(crate) async fn loadsearch(
+    State(state): State<AppState>,
+    ApiQuery(query): ApiQuery<LoadSearchQuery>,
+) -> Response {
+    let types = SearchTypes::from_csv(query.types.as_deref());
+    match state.sources.load_search(&query.query, types).await {
+        Ok(Some(res)) => {
+            let tracks = encode_all(&res.tracks, &state.codecs);
+            let albums: Vec<PlaylistResponse> =
+                res.albums.iter().map(playlist_stub_response).collect();
+            let artists: Vec<PlaylistResponse> =
+                res.artists.iter().map(playlist_stub_response).collect();
+            let playlists: Vec<PlaylistResponse> =
+                res.playlists.iter().map(playlist_stub_response).collect();
+            let texts: Vec<SearchTextResponse> = res
+                .texts
+                .into_iter()
+                .map(|t| SearchTextResponse { text: t.text, plugin: t.plugin })
+                .collect();
+            if tracks.is_empty()
+                && albums.is_empty()
+                && artists.is_empty()
+                && playlists.is_empty()
+                && texts.is_empty()
+            {
+                return StatusCode::NO_CONTENT.into_response();
+            }
+            Json(SearchResponse { tracks, albums, artists, playlists, texts, plugin: res.plugin })
+                .into_response()
+        }
+        Ok(None) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DecodeQuery {
     #[serde(default)]
@@ -362,6 +421,14 @@ fn first_source(tracks: &[Track]) -> String {
 
 fn encode_all(tracks: &[Track], codecs: &TrackCodecs) -> Vec<TrackResponse> {
     tracks.iter().filter_map(|t| encode_track(t, codecs).ok()).collect()
+}
+
+fn playlist_stub_response(playlist: &Playlist) -> PlaylistResponse {
+    PlaylistResponse {
+        info: PlaylistInfo { name: playlist.name().to_owned(), selected_track: -1 },
+        plugin_info: playlist.plugin_info().clone(),
+        tracks: Vec::new(),
+    }
 }
 
 fn decode_response(encoded: &str, codecs: &TrackCodecs) -> Option<TrackResponse> {

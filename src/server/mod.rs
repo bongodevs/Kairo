@@ -117,6 +117,7 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v4/info", get(routes::info))
         .route("/v4/stats", get(routes::get_stats))
         .route("/v4/loadtracks", get(routes::loadtracks))
+        .route("/v4/loadsearch", get(routes::loadsearch))
         .route("/v4/lyrics", get(routes::load_lyrics))
         .route("/v4/decodetrack", get(routes::decodetrack))
         .route("/v4/decodetracks", post(routes::decodetracks))

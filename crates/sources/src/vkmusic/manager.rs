@@ -279,6 +279,40 @@ impl AudioSource for VkMusicSource {
         self.resolve(identifier).await
     }
 
+    async fn load_search(
+        &self,
+        query: &str,
+        types: crate::search::SearchTypes,
+        _ctx: &SourceContext,
+    ) -> Result<Option<crate::search::AudioSearchResult>, String> {
+        use crate::search::{AudioSearchResult, SearchType};
+
+        let Some(RouteKind::Search(term)) = router::route(query) else {
+            return Ok(None);
+        };
+        let encoded = encode_uri_component(&term);
+        let mut out = AudioSearchResult::default();
+        if types.contains(SearchType::Album) {
+            let val = self.api_get("audio.searchAlbums", &format!("&q={encoded}&count=20")).await?;
+            out.albums = model::parse_playlist_stubs(val.pointer("/response/items"), "album");
+        }
+        if types.contains(SearchType::Artist) {
+            let val =
+                self.api_get("audio.searchArtists", &format!("&q={encoded}&count=20")).await?;
+            out.artists = model::parse_artist_stubs(val.pointer("/response/items"));
+        }
+        if types.contains(SearchType::Playlist) {
+            let val =
+                self.api_get("audio.searchPlaylists", &format!("&q={encoded}&count=20")).await?;
+            out.playlists = model::parse_playlist_stubs(val.pointer("/response/items"), "playlist");
+        }
+        if types.contains(SearchType::Track) {
+            let val = self.api_get("audio.search", &format!("&q={encoded}&sort=2")).await?;
+            out.tracks = parse_tracks(val.pointer("/response/items"), model::parse_track);
+        }
+        Ok(Some(out))
+    }
+
     async fn open(&self, track: &Track, ctx: &SourceContext) -> Result<Input, String> {
         let info = track.info().ok_or_else(|| String::from("unresolved VK track"))?;
         let val = self.api_get("audio.getById", &format!("&audios={}", info.identifier)).await?;

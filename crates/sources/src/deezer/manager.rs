@@ -681,6 +681,22 @@ impl AudioSource for DeezerSource {
         self.resolve(identifier).await
     }
 
+    async fn load_search(
+        &self,
+        query: &str,
+        types: crate::search::SearchTypes,
+        _ctx: &SourceContext,
+    ) -> Result<Option<crate::search::AudioSearchResult>, String> {
+        let Some(RouteKind::Search(term)) = router::route(query).map(|r| r.kind) else {
+            return Ok(None);
+        };
+        let path = format!("/search/autocomplete?q={}", encode_uri_component(&term));
+        let Some(data) = self.get_json(&path).await? else {
+            return Ok(None);
+        };
+        Ok(Some(model::parse_search_result(&data, types)))
+    }
+
     async fn open(&self, track: &Track, ctx: &SourceContext) -> Result<Input, String> {
         if let Some(url) = crate::mirror::preview_url(track)? {
             return Ok(ctx.http_input(&url));

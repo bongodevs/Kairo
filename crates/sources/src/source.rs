@@ -8,6 +8,7 @@ use songbird::input::{File as SongbirdFile, HttpClient, HttpRequest, Input};
 
 use crate::hls::{LiveHlsInput, VodHlsInput};
 use crate::probe::probe_input;
+use crate::search::{AudioSearchResult, SearchTypes};
 
 #[derive(Debug)]
 pub enum LoadOutcome {
@@ -147,6 +148,16 @@ pub trait AudioSource: Send + Sync {
 
     /// Resolves `identifier` into tracks, search results, or playlists.
     async fn load(&self, identifier: &str, ctx: &SourceContext) -> LoadOutcome;
+
+    /// Resolves a structured search query into categorized results.
+    async fn load_search(
+        &self,
+        _query: &str,
+        _types: SearchTypes,
+        _ctx: &SourceContext,
+    ) -> Result<Option<AudioSearchResult>, String> {
+        Ok(None)
+    }
 
     /// Opens a playable Songbird input stream for a previously resolved track.
     async fn open(&self, track: &Track, ctx: &SourceContext) -> Result<Input, String>;
