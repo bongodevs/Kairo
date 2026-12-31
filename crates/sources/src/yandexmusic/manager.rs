@@ -319,6 +319,22 @@ impl AudioSource for YandexMusicSource {
         self.resolve(identifier).await
     }
 
+    async fn load_search(
+        &self,
+        query: &str,
+        types: crate::search::SearchTypes,
+        _ctx: &SourceContext,
+    ) -> Result<Option<crate::search::AudioSearchResult>, String> {
+        let Some(RouteKind::Search(term)) = router::route(query) else {
+            return Ok(None);
+        };
+        let path = format!("/search?text={}&type=all&page=0", encode_uri_component(&term));
+        let Some(data) = self.get_json(&path).await? else {
+            return Ok(None);
+        };
+        Ok(Some(model::parse_search_result(&data, types)))
+    }
+
     async fn open(&self, track: &Track, ctx: &SourceContext) -> Result<Input, String> {
         let info = track.info().ok_or_else(|| String::from("unresolved Yandex track"))?;
         let Some(data) =

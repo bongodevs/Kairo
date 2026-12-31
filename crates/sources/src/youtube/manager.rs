@@ -180,6 +180,45 @@ impl AudioSource for YoutubeSource {
         self.resolve(identifier).await
     }
 
+    async fn load_search(
+        &self,
+        query: &str,
+        types: crate::search::SearchTypes,
+        _ctx: &SourceContext,
+    ) -> Result<Option<crate::search::AudioSearchResult>, String> {
+        use crate::search::{AudioSearchResult, SearchText, SearchType};
+
+        let Some(term) = query.trim().strip_prefix("ytsearch:").map(str::trim) else {
+            return Ok(None);
+        };
+        if term.is_empty() || !types.contains(SearchType::Text) {
+            return Ok(None);
+        }
+        let url = format!(
+            "https://suggestqueries-clients6.youtube.com/complete/search?client=youtube&q={}",
+            crate::common::encode_uri_component(term)
+        );
+        let body = self
+            .client
+            .get(&url)
+            .timeout(self.request_timeout)
+            .send()
+            .await
+            .map_err(|e| format!("YouTube autocomplete failed: {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("YouTube autocomplete HTTP error: {e}"))?
+            .text()
+            .await
+            .map_err(|e| format!("YouTube autocomplete body error: {e}"))?;
+        let Some(texts) = parse_yt_suggestions(&body) else {
+            return Ok(None);
+        };
+        Ok(Some(AudioSearchResult {
+            texts: texts.into_iter().map(SearchText::new).collect(),
+            ..AudioSearchResult::default()
+        }))
+    }
+
     async fn open(&self, track: &Track, ctx: &SourceContext) -> Result<Input, String> {
         let info = track.info().ok_or_else(|| String::from("unresolved YouTube track"))?;
         let url = self.endpoint("/v1/stream", &[("id", info.identifier.as_str())])?;
@@ -273,4 +312,18 @@ fn extract_error_message(status: reqwest::StatusCode, body: &str) -> String {
         return format!("YouTube resolver HTTP {status}: {msg}");
     }
     format!("YouTube resolver returned HTTP {status}")
+}
+
+fn parse_yt_suggestions(jsonp: &str) -> Option<Vec<String>> {
+    let start = jsonp.find('(')? + 1;
+    let end = jsonp.rfind(')')?;
+    let payload = jsonp.get(start..end)?;
+    let parsed: serde_json::Value = serde_json::from_str(payload).ok()?;
+    let items = parsed.get(1)?.as_array()?;
+    let out: Vec<String> = items
+        .iter()
+        .filter_map(|entry| entry.get(0)?.as_str().map(str::to_owned))
+        .filter(|s| !s.is_empty())
+        .collect();
+    (!out.is_empty()).then_some(out)
 }

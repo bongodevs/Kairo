@@ -2,7 +2,8 @@ use kairo_core::track::{Track, UNKNOWN_AUTHOR, UNKNOWN_TITLE};
 use md5::{Digest, Md5};
 use serde_json::Value;
 
-use crate::common::{self, ExtendedMeta, TrackSpec, id_str};
+use crate::common::{self, ExtendedMeta, TrackSpec, id_str, parse_tracks};
+use crate::search::{AudioSearchResult, SearchType, SearchTypes, collection_stub};
 
 pub(crate) const SOURCE: &str = "deezer";
 pub(crate) const PREVIEW_LENGTH_MS: u64 = 30_000;
@@ -150,4 +151,67 @@ pub(crate) fn parse_rec_track(item: &Value, preview: bool) -> Option<Track> {
             is_preview: preview,
         },
     }))
+}
+
+pub(crate) fn parse_search_result(data: &Value, types: SearchTypes) -> AudioSearchResult {
+    let mut out = AudioSearchResult::default();
+    if types.contains(SearchType::Track) {
+        out.tracks = parse_tracks(data.pointer("/tracks/data"), |i| parse_track(i, false, None));
+    }
+    if types.contains(SearchType::Album) {
+        out.albums = data
+            .pointer("/albums/data")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let title = item.get("title").and_then(Value::as_str).unwrap_or_default();
+                let url = item.get("link").and_then(Value::as_str)?.to_owned();
+                let artwork = item.get("cover_xl").and_then(Value::as_str).map(str::to_owned);
+                let author =
+                    item.pointer("/artist/name").and_then(Value::as_str).map(str::to_owned);
+                let total = item.get("nb_tracks").and_then(Value::as_u64);
+                Some(collection_stub("album", title.to_owned(), url, artwork, author, total))
+            })
+            .collect();
+    }
+    if types.contains(SearchType::Artist) {
+        out.artists = data
+            .pointer("/artists/data")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let name = item.get("name").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+                let url = item.get("link").and_then(Value::as_str)?.to_owned();
+                let artwork = item.get("picture_xl").and_then(Value::as_str).map(str::to_owned);
+                Some(collection_stub(
+                    "artist",
+                    format!("{name}'s Top Tracks"),
+                    url,
+                    artwork,
+                    Some(name.to_owned()),
+                    None,
+                ))
+            })
+            .collect();
+    }
+    if types.contains(SearchType::Playlist) {
+        out.playlists = data
+            .pointer("/playlists/data")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let title = item.get("title").and_then(Value::as_str).unwrap_or_default();
+                let url = item.get("link").and_then(Value::as_str)?.to_owned();
+                let artwork = item.get("picture_xl").and_then(Value::as_str).map(str::to_owned);
+                let author =
+                    item.pointer("/creator/name").and_then(Value::as_str).map(str::to_owned);
+                let total = item.get("nb_tracks").and_then(Value::as_u64);
+                Some(collection_stub("playlist", title.to_owned(), url, artwork, author, total))
+            })
+            .collect();
+    }
+    out
 }

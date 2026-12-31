@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::common::insert_opt;
+use crate::search::{AudioSearchResult, SearchType, SearchTypes, collection_stub};
 
 pub(crate) const SOURCE: &str = "jiosaavn";
 pub(crate) const MAX_TRACKS: usize = 1_000;
@@ -259,6 +260,72 @@ pub(crate) fn collection_name(value: Option<String>, fallback: &str) -> Result<S
         value.as_deref().and_then(|v| clean(Some(v))).unwrap_or_else(|| fallback.to_owned()),
         "collection title",
     )
+}
+
+pub(crate) fn parse_autocomplete_stubs(data: &Value, types: SearchTypes) -> AudioSearchResult {
+    let mut out = AudioSearchResult::default();
+    let collect = |ptr: &str, f: fn(&Value, String, Option<String>) -> Option<_>| {
+        data.pointer(ptr)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let url = item
+                    .get("url")
+                    .or_else(|| item.get("perma_url"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())?
+                    .to_owned();
+                let artwork = item
+                    .get("image")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| upgrade_artwork(s.to_owned()));
+                f(item, url, artwork)
+            })
+            .collect()
+    };
+    if types.contains(SearchType::Album) {
+        out.albums = collect("/albums/data", |item, url, artwork| {
+            let title = clean(item.get("title").and_then(Value::as_str))?;
+            let author = item
+                .pointer("/more_info/music")
+                .or_else(|| item.pointer("/more_info/primary_artists"))
+                .or_else(|| item.get("description"))
+                .and_then(Value::as_str)
+                .and_then(|s| clean(Some(s)))
+                .filter(|s| !s.is_empty());
+            Some(collection_stub("album", title, url, artwork, author, None))
+        });
+    }
+    if types.contains(SearchType::Artist) {
+        out.artists = collect("/artists/data", |item, url, artwork| {
+            let name =
+                clean(item.get("name").or_else(|| item.get("title")).and_then(Value::as_str))?;
+            Some(collection_stub(
+                "artist",
+                format!("{name}'s Top Tracks"),
+                url,
+                artwork,
+                Some(name),
+                None,
+            ))
+        });
+    }
+    if types.contains(SearchType::Playlist) {
+        out.playlists = collect("/playlists/data", |item, url, artwork| {
+            let title = clean(item.get("title").and_then(Value::as_str))?;
+            let author = item
+                .pointer("/more_info/firstname")
+                .or_else(|| item.get("description"))
+                .and_then(Value::as_str)
+                .and_then(|s| clean(Some(s)))
+                .filter(|s| !s.is_empty());
+            let total = item.pointer("/more_info/song_count").and_then(number);
+            Some(collection_stub("playlist", title, url, artwork, author, total))
+        });
+    }
+    out
 }
 
 fn clean(value: Option<&str>) -> Option<String> {

@@ -597,6 +597,34 @@ impl AudioSource for SpotifySource {
         self.resolve(identifier).await
     }
 
+    async fn load_search(
+        &self,
+        query: &str,
+        types: crate::search::SearchTypes,
+        _ctx: &SourceContext,
+    ) -> Result<Option<crate::search::AudioSearchResult>, String> {
+        let Some(RouteKind::Search(term)) = router::route(query).map(|r| r.kind) else {
+            return Ok(None);
+        };
+        let data = self
+            .query(
+                "searchDesktop",
+                SEARCH_HASH,
+                json!({
+                    "searchTerm": term,
+                    "offset": 0,
+                    "limit": 10,
+                    "numberOfTopResults": 5,
+                    "includeAudiobooks": false,
+                    "includeArtistHasConcertsField": false,
+                    "includePreReleases": true,
+                    "includeAuthors": false,
+                }),
+            )
+            .await?;
+        Ok(Some(model::parse_search_result(&data, types)))
+    }
+
     async fn open(&self, _track: &Track, _ctx: &SourceContext) -> Result<Input, String> {
         Err(String::from("spotify tracks require mirror playback via SourceRegistry"))
     }
