@@ -36,6 +36,7 @@ pub(crate) struct AppState {
     pub(crate) start: Instant,
     pub(crate) cores: u32,
     pub(crate) cpu: Arc<CpuSampler>,
+    pub(crate) voice_policy: Arc<kairo_sources::outbound::VoicePolicy>,
     pub(crate) sources: Arc<SourceRegistry>,
     pub(crate) codecs: Arc<TrackCodecs>,
     pub(crate) filter_policy: FilterPolicy,
@@ -58,11 +59,12 @@ impl AppState {
         let _ = rustls_rustcrypto::provider().install_default();
         config.validate()?;
         let codecs = TrackCodecs::new();
-        let sources = Arc::new(SourceRegistry::new(
+        let sources = Arc::new(SourceRegistry::with_media(
             &config.kairo.sources,
             &config.sources,
             &config.lyrics,
             config.kairo.voice_connect_timeout(),
+            &config.kairo.outbound.media,
         )?);
         let route_planner = RoutePlanner::build(config.kairo.ratelimit.as_ref())?.map(Arc::new);
 
@@ -88,6 +90,10 @@ impl AppState {
             start: Instant::now(),
             cores,
             cpu: Arc::new(CpuSampler::new()),
+            voice_policy: Arc::new(
+                kairo_sources::outbound::VoicePolicy::new(&config.kairo.outbound.voice)
+                    .map_err(anyhow::Error::msg)?,
+            ),
             sources,
             codecs: Arc::new(codecs),
             filter_policy: FilterPolicy::configured(&config.kairo.filters),

@@ -27,7 +27,7 @@ impl Default for BandcampOptions {
 }
 
 pub struct BandcampSource {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
     allow_search: bool,
     search_limit: usize,
 }
@@ -57,7 +57,10 @@ impl BandcampSource {
         if !res.status().is_success() {
             return Err(format!("Bandcamp page returned HTTP {}", res.status()));
         }
-        res.text().await.map(Some).map_err(|e| format!("Bandcamp page read failed: {e}"))
+        res.text()
+            .await
+            .map(Some)
+            .map_err(|e| format!("Bandcamp page read failed: {}", e.without_url()))
     }
 
     async fn search(&self, query: &str) -> Result<LoadOutcome, String> {
@@ -76,8 +79,10 @@ impl BandcampSource {
         if !res.status().is_success() {
             return Err(format!("Bandcamp search returned HTTP {}", res.status()));
         }
-        let data: Value =
-            res.json().await.map_err(|e| format!("invalid Bandcamp search JSON: {e}"))?;
+        let data: Value = res
+            .json()
+            .await
+            .map_err(|e| format!("invalid Bandcamp search JSON: {}", e.without_url()))?;
         let tracks: Vec<Track> = data
             .pointer("/auto/results")
             .and_then(Value::as_array)

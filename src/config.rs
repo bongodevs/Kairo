@@ -48,6 +48,7 @@ pub struct Http2Config {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct EngineConfig {
+    pub outbound: kairo_sources::outbound::OutboundConfig,
     pub password: Option<String>,
     pub player_update_interval: u64,
     pub buffer_duration_ms: Option<i64>,
@@ -68,6 +69,7 @@ pub struct EngineConfig {
 impl Default for EngineConfig {
     fn default() -> Self {
         Self {
+            outbound: Default::default(),
             password: None,
             player_update_interval: 5,
             buffer_duration_ms: None,

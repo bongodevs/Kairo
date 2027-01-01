@@ -35,7 +35,7 @@ struct CachedToken {
 }
 
 pub struct AppleMusicSource {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
     static_token: Option<String>,
     country_code: String,
     playlist_load_limit: usize,
@@ -100,7 +100,7 @@ impl AppleMusicSource {
             .map_err(|e| format!("Apple Music storefront request failed: {e}"))?
             .text()
             .await
-            .map_err(|e| format!("Apple Music storefront body error: {e}"))?;
+            .map_err(|e| format!("Apple Music storefront body error: {}", e.without_url()))?;
 
         let script_path = model::script_regex()
             .captures(&html)
@@ -117,7 +117,7 @@ impl AppleMusicSource {
             .map_err(|e| format!("Apple Music bundle fetch failed: {e}"))?
             .text()
             .await
-            .map_err(|e| format!("Apple Music bundle read failed: {e}"))?;
+            .map_err(|e| format!("Apple Music bundle read failed: {}", e.without_url()))?;
 
         let jwt = model::jwt_regex()
             .find(&js)
@@ -156,8 +156,10 @@ impl AppleMusicSource {
             if !res.status().is_success() {
                 return Err(format!("Apple Music API returned HTTP {status}"));
             }
-            let json =
-                res.json::<Value>().await.map_err(|e| format!("invalid Apple Music JSON: {e}"))?;
+            let json = res
+                .json::<Value>()
+                .await
+                .map_err(|e| format!("invalid Apple Music JSON: {}", e.without_url()))?;
             return Ok(Some(json));
         }
         Err(String::from("Apple Music authentication failed"))

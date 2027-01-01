@@ -1,16 +1,18 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use kairo_core::track::Track;
 use kairo_filter::{CrossfadeCurve, CrossfadeOptions};
 use songbird::driver::CrossfadeSpec;
+use songbird::events::{Event, EventData, TrackEvent};
 use songbird::input::Input;
 use songbird::input::codecs::{get_codec_registry, get_probe};
 use songbird::tracks::TrackHandle;
 use tokio::task::JoinHandle;
 
 use super::GuildPlayer;
+use super::events::CrossfadeStartHandler;
 use crate::utils::locked;
 
 const PREFETCH_LEAD_MS: u64 = 10_000;
@@ -24,6 +26,7 @@ pub(super) struct StuckState {
     emitted: AtomicBool,
     last_progress_ms: AtomicU64,
     last_play_time_ms: AtomicU64,
+    pending_seeks: AtomicUsize,
 }
 
 impl StuckState {
@@ -49,12 +52,39 @@ impl StuckState {
 
     pub(super) fn is_due(&self, now_ms: u64, threshold_ms: u64) -> bool {
         self.armed.load(Ordering::Acquire)
+            && self.pending_seeks.load(Ordering::Acquire) == 0
             && !self.emitted.load(Ordering::Acquire)
             && now_ms.saturating_sub(self.last_progress_ms.load(Ordering::Acquire)) >= threshold_ms
     }
 
     pub(super) fn claim(&self) -> bool {
-        self.emitted.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok()
+        self.pending_seeks.load(Ordering::Acquire) == 0
+            && self
+                .emitted
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+    }
+
+    pub(super) fn release_claim(&self) {
+        self.emitted.store(false, Ordering::Release);
+    }
+
+    pub(super) fn begin_seek(&self, start: Instant) -> PendingSeek<'_> {
+        self.pending_seeks.fetch_add(1, Ordering::AcqRel);
+        PendingSeek { stuck: self, start }
+    }
+}
+
+pub(super) struct PendingSeek<'a> {
+    stuck: &'a StuckState,
+    start: Instant,
+}
+
+impl Drop for PendingSeek<'_> {
+    fn drop(&mut self) {
+        let now_ms = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.stuck.reset_clock(now_ms);
+        self.stuck.pending_seeks.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -230,6 +260,10 @@ impl GuildPlayer {
 
     pub(super) async fn clear_fade(&self, reason: &'static str) {
         let _events = self.fade_events.lock().await;
+        self.clear_fade_locked(reason).await;
+    }
+
+    pub(super) async fn clear_fade_locked(&self, reason: &'static str) {
         let taken = std::mem::take(&mut *locked(&self.fade_state));
         match taken {
             FadeState::Idle => {}
@@ -277,6 +311,12 @@ impl GuildPlayer {
     fn take_prepared(&self, generation: u64) -> Option<PreparedNext> {
         let mut guard = locked(&self.prepared_next);
         if guard.as_ref().is_some_and(|p| p.generation == generation) { guard.take() } else { None }
+    }
+
+    fn take_queued_track(&self, generation: u64) -> Option<(Track, Option<PreparedNext>)> {
+        let mut next = locked(&self.next_track);
+        let track = next.take()?;
+        Some((track, self.take_prepared(generation)))
     }
 
     pub(crate) fn set_next_track(&self, track: Option<Track>) {
@@ -337,11 +377,10 @@ impl GuildPlayer {
             .clone()
             .ok_or_else(|| String::from("No active track to transition from"))?;
 
-        let taken_next = locked(&self.next_track).take();
-        let (next, prepared) = match taken_next {
-            Some(next) => {
+        let (next, prepared) = match self.take_queued_track(current.generation) {
+            Some(queued) => {
                 self.clear_fade("replaced").await;
-                (next, self.take_prepared(current.generation))
+                queued
             }
             None => match std::mem::take(&mut *locked(&self.fade_state)) {
                 FadeState::Pending(pending) if pending.out_generation == current.generation => {
@@ -407,10 +446,10 @@ impl GuildPlayer {
             if !matches!(*fade_guard, FadeState::Idle) {
                 return;
             }
-            let Some(next) = locked(&self.next_track).take() else {
+            let Some((next, prepared)) = self.take_queued_track(generation) else {
                 return;
             };
-            let (slot, task) = match self.take_prepared(generation) {
+            let (slot, task) = match prepared {
                 Some(prep) => (prep.slot, prep.task),
                 None => open_in_background(Arc::clone(&self.runtime.sources), next.make_clone()),
             };
@@ -440,7 +479,7 @@ impl GuildPlayer {
         let mut slot_guard = slot.lock().await;
         let now_pos = current.last_pos_ms.load(Ordering::Acquire);
         let duration_ms = match track_end_ms {
-            Some(end) => end.saturating_sub(now_pos).clamp(MIN_AUTO_FADE_MS, opts.duration_ms),
+            Some(end) => end.saturating_sub(now_pos).max(MIN_AUTO_FADE_MS).min(opts.duration_ms),
             None => opts.duration_ms,
         };
         let start_pos = next.initial_position().get();
@@ -480,7 +519,6 @@ impl GuildPlayer {
 
         match opened {
             Ok((in_generation, in_handle)) => {
-                self.announce_fade_start(&current, &next, in_generation, start_pos).await;
                 self.seek_incoming(in_handle, in_generation, start_pos).await;
             }
             Err(err) => {
@@ -507,7 +545,7 @@ impl GuildPlayer {
         let in_end_ms = Arc::new(std::sync::Mutex::new(None));
         let paused = self.paused.load(Ordering::Acquire);
 
-        let sb_track = self.build_sb_track(TrackInit {
+        let mut sb_track = self.build_sb_track(TrackInit {
             track: next,
             input,
             volume: 0.0,
@@ -517,6 +555,13 @@ impl GuildPlayer {
             end_emitted: Arc::clone(&in_end_emitted),
             end_ms: Arc::clone(&in_end_ms),
         });
+        sb_track.events.add_event(
+            EventData::new(
+                Event::Track(TrackEvent::CrossfadeStart),
+                CrossfadeStartHandler { player: Arc::downgrade(self), generation: in_generation },
+            ),
+            Duration::ZERO,
+        );
         let spec = CrossfadeSpec {
             out_uuid: current.handle.uuid(),
             duration: Duration::from_millis(duration_ms),
@@ -540,33 +585,29 @@ impl GuildPlayer {
         (in_generation, in_handle)
     }
 
-    async fn announce_fade_start(
-        &self,
-        current: &ActiveTrack,
-        next: &Track,
-        in_generation: u64,
-        pos_ms: u64,
-    ) {
+    pub(super) async fn announce_fade_start(&self, in_generation: u64) {
         let _events = self.fade_events.lock().await;
-        let announce = {
+        let (current, next) = {
             let mut guard = locked(&self.fade_state);
-            match &mut *guard {
-                FadeState::Active(fade)
-                    if fade.in_generation == in_generation && !fade.announced =>
-                {
-                    fade.announced = true;
-                    true
-                }
-                _ => false,
+            let FadeState::Active(fade) = &mut *guard else {
+                return;
+            };
+            if fade.in_generation != in_generation || fade.announced {
+                return;
             }
+            let Some(current) = locked(&self.current)
+                .clone()
+                .filter(|track| track.generation == fade.out_generation)
+            else {
+                return;
+            };
+            fade.announced = true;
+            (current, fade.in_track.make_clone())
         };
-        if !announce {
-            return;
-        }
         if !current.end_emitted.swap(true, Ordering::AcqRel) {
             self.emit_track_end(&current.track, "crossfade").await;
         }
-        self.emit_track_start(next, pos_ms).await;
+        self.emit_track_start(&next, next.initial_position().get()).await;
     }
 
     async fn seek_incoming(&self, in_handle: TrackHandle, in_generation: u64, start_pos: u64) {
@@ -586,6 +627,14 @@ impl GuildPlayer {
         }
     }
 
+    fn is_track_live(&self, track_generation: u64) -> bool {
+        locked(&self.current).as_ref().is_some_and(|active| {
+            active.generation == track_generation
+                && locked(&active.end_reason).is_none()
+                && !active.end_emitted.load(Ordering::Acquire)
+        })
+    }
+
     async fn run_manual_fade(
         self: &Arc<Self>,
         current: ActiveTrack,
@@ -598,12 +647,37 @@ impl GuildPlayer {
             if let Some(prep) = prepared {
                 prep.task.abort();
             }
-            self.clear_fade("replaced").await;
+            let expected_generation = {
+                let _events = self.fade_events.lock().await;
+                if !self.is_track_live(current.generation) {
+                    return Ok(());
+                }
+                self.clear_fade_locked("replaced").await;
+                self.generation.load(Ordering::Acquire)
+            };
+            let input = self.runtime.sources.open_input(&next).await?;
+            let events = self.fade_events.lock().await;
+            if self.generation.load(Ordering::Acquire) != expected_generation
+                || !self.is_track_live(current.generation)
+            {
+                return Ok(());
+            }
             *locked(&current.end_reason) = Some("gapless");
             if !current.end_emitted.swap(true, Ordering::AcqRel) {
                 self.emit_track_end(&current.track, "gapless").await;
             }
-            return self.play_next(next).await;
+            let pause = self.paused.load(Ordering::Acquire);
+            return self
+                .start_with_input_locked(
+                    &events,
+                    next,
+                    input,
+                    None,
+                    None,
+                    pause,
+                    Some(expected_generation),
+                )
+                .await;
         }
 
         let input = match prepared {
@@ -641,7 +715,6 @@ impl GuildPlayer {
             self.start_fade(&mut fade_guard, current, &next, input, duration_ms, curve)
         };
 
-        self.announce_fade_start(current, &next, in_generation, start_pos).await;
         self.seek_incoming(in_handle, in_generation, start_pos).await;
         Ok(())
     }
@@ -661,6 +734,7 @@ impl GuildPlayer {
         }
 
         let events = self.fade_events.lock().await;
+        let expected_generation = self.generation.load(Ordering::Acquire);
         let kind = {
             let mut guard = locked(&self.fade_state);
             match std::mem::take(&mut *guard) {
@@ -705,7 +779,8 @@ impl GuildPlayer {
                     }
                     let _task = pending.task;
                     drop(events);
-                    self.promote_slot(generation, pending.in_track, &pending.slot).await;
+                    let opened = take_open_input(&pending.slot).await;
+                    self.promote_opened(expected_generation, pending.in_track, opened).await;
                     return;
                 }
                 pending.task.abort();
@@ -730,35 +805,28 @@ impl GuildPlayer {
         let gapless_next = if was_current && raw_reason == "finished" {
             self.effective_crossfade_options()
                 .is_some_and(|o| o.gapless)
-                .then(|| locked(&self.next_track).take())
+                .then(|| self.take_queued_track(generation))
                 .flatten()
         } else {
             None
         };
 
-        let prepared = self.take_prepared(generation);
-        if let Some(next) = gapless_next {
+        if let Some((next, prepared)) = gapless_next {
             if !end_emitted.swap(true, Ordering::AcqRel) {
                 self.emit_track_end(track, "gapless").await;
             }
-            match prepared {
+            drop(events);
+            let opened = match prepared {
                 Some(prep) => {
                     let _task = prep.task;
-                    drop(events);
-                    self.promote_slot(generation, next, &prep.slot).await;
+                    take_open_input(&prep.slot).await
                 }
-                None => {
-                    drop(events);
-                    if let Err(err) = self.play_next(next.make_clone()).await {
-                        tracing::warn!(guild = %self.guild_id, %err, "gapless successor failed to open");
-                        self.emit_track_exception(&next, &err).await;
-                        self.emit_track_end(&next, "loadFailed").await;
-                    }
-                }
-            }
+                None => self.runtime.sources.open_input(&next).await,
+            };
+            self.promote_opened(expected_generation, next, opened).await;
             return;
         }
-        if let Some(prep) = prepared {
+        if let Some(prep) = self.take_prepared(generation) {
             prep.task.abort();
         }
 
@@ -767,42 +835,28 @@ impl GuildPlayer {
         }
     }
 
-    async fn promote_slot(
+    async fn promote_opened(
         self: &Arc<Self>,
         expected_generation: u64,
         next: Track,
-        slot: &OpenSlot,
+        opened: Result<Input, String>,
     ) {
-        let opened = take_open_input(slot).await;
-        if self.generation.load(Ordering::Acquire) != expected_generation {
-            return;
-        }
         match opened {
             Ok(input) => {
-                if let Err(err) = self.play_opened(next.make_clone(), input).await {
-                    tracing::warn!(guild = %self.guild_id, %err, "successor failed to start");
+                let pause = self.paused.load(Ordering::Acquire);
+                let _ = self
+                    .start_with_input(next, input, None, None, pause, Some(expected_generation))
+                    .await;
+            }
+            Err(err) => {
+                let _events = self.fade_events.lock().await;
+                if self.generation.load(Ordering::Acquire) == expected_generation {
+                    tracing::warn!(guild = %self.guild_id, %err, "successor failed to open");
                     self.emit_track_exception(&next, &err).await;
                     self.emit_track_end(&next, "loadFailed").await;
                 }
             }
-            Err(err) => {
-                tracing::warn!(guild = %self.guild_id, %err, "successor failed to open");
-                self.emit_track_exception(&next, &err).await;
-                self.emit_track_end(&next, "loadFailed").await;
-            }
         }
-    }
-
-    pub(super) async fn play_next(self: &Arc<Self>, track: Track) -> Result<(), String> {
-        let pos_ms = track.initial_position().get();
-        let pause = self.paused.load(Ordering::Acquire);
-        self.start_track(track, Some(pos_ms), None, pause, false).await
-    }
-
-    async fn play_opened(self: &Arc<Self>, track: Track, input: Input) -> Result<(), String> {
-        let pos_ms = track.initial_position().get();
-        let pause = self.paused.load(Ordering::Acquire);
-        self.start_with_input(track, input, Some(pos_ms), None, pause, false).await
     }
 }
 

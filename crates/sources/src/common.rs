@@ -1,8 +1,7 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use kairo_core::track::{Playlist, Track, TrackBuilder, TrackInfo};
 use kairo_core::{ExceptionSeverity, Millis, SourceReference};
-use reqwest::redirect::Policy;
 use serde_json::{Map, Value};
 
 use crate::source::LoadOutcome;
@@ -137,15 +136,6 @@ pub(crate) fn parse_tracks(
     arr.and_then(Value::as_array)
         .map(|items| items.iter().filter_map(f).collect())
         .unwrap_or_default()
-}
-
-#[must_use]
-pub(crate) fn no_redirect_client(timeout: Duration, fallback: &reqwest::Client) -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(timeout)
-        .redirect(Policy::none())
-        .build()
-        .unwrap_or_else(|_| fallback.clone())
 }
 
 #[must_use]

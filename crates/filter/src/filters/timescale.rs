@@ -71,10 +71,7 @@ impl Timescale {
         }
         self.stretch.set_draining();
         let result = self.pull(&mut emit);
-        if result.is_ok() {
-            self.phase = 0.0;
-            self.has_previous = false;
-        }
+        self.reset();
         result
     }
 

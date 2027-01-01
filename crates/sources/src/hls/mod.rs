@@ -1,3 +1,5 @@
+mod headers;
+pub(crate) use headers::Cookie;
 mod live;
 mod playlist;
 #[cfg(test)]

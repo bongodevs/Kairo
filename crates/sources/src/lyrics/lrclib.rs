@@ -10,11 +10,11 @@ const API_BASE: &str = "https://lrclib.net/api/search";
 const USER_AGENT: &str = "Kairo/4.9.0 (https://github.com/bongodevs/Kairo)";
 
 pub(crate) struct LrcLibLyrics {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
 }
 
 impl LrcLibLyrics {
-    pub(crate) fn new(client: reqwest::Client) -> Self {
+    pub(crate) fn new(client: crate::outbound::MediaClient) -> Self {
         Self { client }
     }
 

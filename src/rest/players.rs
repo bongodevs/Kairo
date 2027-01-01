@@ -223,6 +223,7 @@ pub(crate) async fn update_player(
     };
 
     let runtime = PlayerRuntime {
+        voice_policy: state.voice_policy.clone(),
         sources: state.sources.clone(),
         codecs: state.codecs.clone(),
         sessions: state.sessions.clone(),

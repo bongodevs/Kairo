@@ -61,7 +61,7 @@ struct SkillTarget<'a> {
 }
 
 pub struct AmazonMusicSource {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
     mirrors: Vec<String>,
 }
 
@@ -85,7 +85,9 @@ impl AmazonMusicSource {
         if !res.status().is_success() {
             return Err(format!("Amazon Music config returned HTTP {}", res.status()));
         }
-        res.json::<WebConfig>().await.map_err(|e| format!("invalid Amazon Music config: {e}"))
+        res.json::<WebConfig>()
+            .await
+            .map_err(|e| format!("invalid Amazon Music config: {}", e.without_url()))
     }
 
     fn inner_headers(&self, cfg: &WebConfig, region: Region, segment: &str, id: &str) -> Value {

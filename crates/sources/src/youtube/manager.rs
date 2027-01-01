@@ -42,7 +42,7 @@ impl Default for YoutubeOptions {
 }
 
 pub struct YoutubeSource {
-    client: reqwest::Client,
+    transport: SourceContext,
     resolver_base: Url,
     api_token: Option<String>,
     request_timeout: Duration,
@@ -73,9 +73,9 @@ pub(crate) fn build(
     let playlist_limit = common.playlist_load_limit.max(1).saturating_mul(100).min(1000);
     let request_timeout = Duration::from_millis(opts.timeout_ms.max(1_000));
 
-    tracing::info!(resolver = %resolver_base, "youtube source ready");
+    tracing::info!(resolver = %resolver_base.origin().ascii_serialization(), "youtube source ready");
     Ok(Some(YoutubeSource {
-        client: ctx.http().clone(),
+        transport: ctx.resolver(DEFAULT_RESOLVER_URL, &resolver_base)?,
         resolver_base,
         api_token,
         request_timeout,
@@ -102,7 +102,7 @@ impl YoutubeSource {
     }
 
     async fn get_json<T: serde::de::DeserializeOwned>(&self, url: Url) -> Result<T, String> {
-        let mut req = self.client.get(url).timeout(self.request_timeout);
+        let mut req = self.transport.http().get(url).timeout(self.request_timeout);
         if let Some(token) = &self.api_token {
             req = req.bearer_auth(token);
         }
@@ -115,7 +115,9 @@ impl YoutubeSource {
             let body = res.text().await.unwrap_or_default();
             return Err(extract_error_message(status, &body));
         }
-        res.json::<T>().await.map_err(|e| format!("invalid YouTube resolver JSON: {e}"))
+        res.json::<T>()
+            .await
+            .map_err(|e| format!("invalid YouTube resolver JSON: {}", e.without_url()))
     }
 
     async fn resolve(&self, identifier: &str) -> LoadOutcome {
@@ -184,7 +186,7 @@ impl AudioSource for YoutubeSource {
         &self,
         query: &str,
         types: crate::search::SearchTypes,
-        _ctx: &SourceContext,
+        ctx: &SourceContext,
     ) -> Result<Option<crate::search::AudioSearchResult>, String> {
         use crate::search::{AudioSearchResult, SearchText, SearchType};
 
@@ -198,18 +200,18 @@ impl AudioSource for YoutubeSource {
             "https://suggestqueries-clients6.youtube.com/complete/search?client=youtube&q={}",
             crate::common::encode_uri_component(term)
         );
-        let body = self
-            .client
+        let body = ctx
+            .http()
             .get(&url)
             .timeout(self.request_timeout)
             .send()
             .await
             .map_err(|e| format!("YouTube autocomplete failed: {e}"))?
             .error_for_status()
-            .map_err(|e| format!("YouTube autocomplete HTTP error: {e}"))?
+            .map_err(|e| format!("YouTube autocomplete HTTP error: {}", e.without_url()))?
             .text()
             .await
-            .map_err(|e| format!("YouTube autocomplete body error: {e}"))?;
+            .map_err(|e| format!("YouTube autocomplete body error: {}", e.without_url()))?;
         let Some(texts) = parse_yt_suggestions(&body) else {
             return Ok(None);
         };
@@ -219,7 +221,8 @@ impl AudioSource for YoutubeSource {
         }))
     }
 
-    async fn open(&self, track: &Track, ctx: &SourceContext) -> Result<Input, String> {
+    async fn open(&self, track: &Track, _ctx: &SourceContext) -> Result<Input, String> {
+        let ctx = &self.transport;
         let info = track.info().ok_or_else(|| String::from("unresolved YouTube track"))?;
         let url = self.endpoint("/v1/stream", &[("id", info.identifier.as_str())])?;
         let stream: StreamResponse = self.get_json(url).await?;

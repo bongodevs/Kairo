@@ -7,22 +7,19 @@ use songbird::input::Input;
 
 use super::model::{self, RedditMedia, SOURCE, USER_AGENT};
 use super::router::{self, RouteKind};
-use crate::common::{load_error, no_redirect_client};
+use crate::common::load_error;
 use crate::config::{NoOptions, SourcesConfig};
 use crate::source::{AudioSource, LoadOutcome, SourceContext};
 
 pub struct RedditSource {
-    client: reqwest::Client,
-    no_redirect: reqwest::Client,
+    client: crate::outbound::MediaClient,
+    no_redirect: crate::outbound::MediaClient,
 }
 
 pub(crate) fn build(cfg: &SourcesConfig, ctx: &SourceContext) -> Option<RedditSource> {
     let _ = cfg.provider::<NoOptions>(SOURCE)?;
     tracing::info!("reddit source ready");
-    Some(RedditSource {
-        client: ctx.http().clone(),
-        no_redirect: no_redirect_client(ctx.timeout(), ctx.http()),
-    })
+    Some(RedditSource { client: ctx.http().clone(), no_redirect: ctx.no_redirect.clone() })
 }
 
 impl RedditSource {

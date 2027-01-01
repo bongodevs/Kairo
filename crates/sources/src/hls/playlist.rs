@@ -9,7 +9,7 @@ use reqwest::{StatusCode, Url};
 #[derive(Clone)]
 pub(super) struct Segment {
     pub url: String,
-    pub seq: u64,
+    pub seq: Option<u64>,
     pub is_init: bool,
     pub discontinuity: bool,
     pub byte_range: Option<(u64, u64)>,
@@ -23,7 +23,6 @@ pub(super) struct SegmentKey {
 }
 
 pub(super) struct MediaPlaylist {
-    pub init_segment: Option<Segment>,
     pub segments: Vec<Segment>,
     pub ended: bool,
     pub target_duration_secs: u64,
@@ -49,13 +48,12 @@ impl FetchError {
 }
 
 pub(super) async fn resolve_media_playlist(
-    client: &reqwest::Client,
+    client: &crate::outbound::MediaClient,
     playlist_url: &str,
-    headers: &[(String, String)],
+    headers: &super::headers::Headers,
     live_mode: bool,
 ) -> Result<(Url, MediaPlaylist), String> {
-    let body = fetch_text(client, playlist_url, headers).await?;
-    let base = Url::parse(playlist_url).map_err(|e| format!("invalid HLS URL: {e}"))?;
+    let (base, body) = fetch_text(client, playlist_url, headers).await?;
 
     if body.contains("#EXT-X-STREAM-INF") || body.contains("#EXT-X-MEDIA:") {
         let variant_rel =
@@ -64,9 +62,8 @@ pub(super) async fn resolve_media_playlist(
                     if live_mode { best_live_variant_uri(&body) } else { best_variant_uri(&body) }
                 })
                 .ok_or_else(|| String::from("HLS master playlist missing variant URL"))?;
-        let variant_url =
-            base.join(variant_rel).map_err(|e| format!("invalid HLS variant URL: {e}"))?;
-        let media_body = fetch_text(client, variant_url.as_str(), headers).await?;
+        let variant_url = child_url(&base, variant_rel)?;
+        let (variant_url, media_body) = fetch_text(client, variant_url.as_str(), headers).await?;
         let playlist = parse_media_playlist(&variant_url, &media_body)?;
         return Ok((variant_url, playlist));
     }
@@ -174,8 +171,7 @@ fn parse_bandwidth(attrs: &str) -> Option<u64> {
 
 pub(super) fn parse_media_playlist(base: &Url, body: &str) -> Result<MediaPlaylist, String> {
     let mut segments = Vec::new();
-    let mut init_segment = None;
-    let mut media_seq: u64 = 0;
+    let mut media_seq = None;
     let mut discontinuity_seq: u64 = 0;
     let mut target_duration_secs: u64 = 5;
     let mut seg_index: u64 = 0;
@@ -198,7 +194,7 @@ pub(super) fn parse_media_playlist(base: &Url, body: &str) -> Result<MediaPlayli
         }
         if let Some(val) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
             if let Ok(seq) = val.trim().parse::<u64>() {
-                media_seq = seq;
+                media_seq = Some(seq);
             }
             continue;
         }
@@ -218,12 +214,12 @@ pub(super) fn parse_media_playlist(base: &Url, body: &str) -> Result<MediaPlayli
         }
         if let Some(attrs) = line.strip_prefix("#EXT-X-MAP:") {
             if let Some(uri) = extract_quoted_attr(attrs, "URI") {
-                let url = base.join(uri).map_err(|e| format!("invalid HLS map URI: {e}"))?;
+                let url = child_url(base, uri)?;
                 let byte_range =
                     extract_quoted_attr(attrs, "BYTERANGE").and_then(|r| parse_byte_range(r, 0));
-                init_segment = Some(Segment {
+                segments.push(Segment {
                     url: url.into(),
-                    seq: 0,
+                    seq: None,
                     is_init: true,
                     discontinuity: false,
                     byte_range,
@@ -245,8 +241,7 @@ pub(super) fn parse_media_playlist(base: &Url, body: &str) -> Result<MediaPlayli
             } else if attrs.contains("METHOD=AES-128")
                 && let Some(uri) = extract_quoted_attr(attrs, "URI")
             {
-                let resolved: String =
-                    base.join(uri).map_err(|e| format!("invalid HLS key URI: {e}"))?.into();
+                let resolved: String = child_url(base, uri)?.into();
                 let explicit_iv = extract_hex_iv(attrs);
                 active_key = Some((resolved, explicit_iv));
             }
@@ -256,13 +251,13 @@ pub(super) fn parse_media_playlist(base: &Url, body: &str) -> Result<MediaPlayli
             continue;
         }
 
-        let seq = media_seq.saturating_add(seg_index);
-        let url = base.join(line).map_err(|e| format!("invalid HLS segment URL: {e}"))?;
+        let seq = media_seq.map(|base| base.saturating_add(seg_index));
+        let url = child_url(base, line)?;
         let key = active_key.as_ref().map(|(uri, explicit_iv)| SegmentKey {
             uri: uri.clone(),
             iv: explicit_iv.unwrap_or_else(|| {
                 let mut bytes = [0u8; 16];
-                bytes[8..].copy_from_slice(&seq.to_be_bytes());
+                bytes[8..].copy_from_slice(&seq.unwrap_or(seg_index).to_be_bytes());
                 bytes
             }),
         });
@@ -277,7 +272,7 @@ pub(super) fn parse_media_playlist(base: &Url, body: &str) -> Result<MediaPlayli
         seg_index += 1;
     }
 
-    Ok(MediaPlaylist { init_segment, segments, ended, target_duration_secs, discontinuity_seq })
+    Ok(MediaPlaylist { segments, ended, target_duration_secs, discontinuity_seq })
 }
 
 fn parse_byte_range(raw: &str, default_offset: u64) -> Option<(u64, u64)> {
@@ -404,45 +399,211 @@ pub(super) fn extract_ts_audio(bytes: &[u8], audio_pid: &mut Option<u16>) -> Vec
     out
 }
 
+fn child_url(base: &Url, child: &str) -> Result<Url, String> {
+    let url = base.join(child).map_err(|e| format!("invalid HLS child URL: {e}"))?;
+    if base.scheme() == "https" && url.scheme() != "https" {
+        return Err(crate::outbound::blocked(
+            "HLS HTTPS downgrade",
+            "Use HTTPS for every child of an HTTPS playlist",
+        )
+        .to_string());
+    }
+    Ok(url)
+}
+
 pub(super) async fn fetch_text(
-    client: &reqwest::Client,
+    client: &crate::outbound::MediaClient,
     url: &str,
-    headers: &[(String, String)],
-) -> Result<String, String> {
+    headers: &super::headers::Headers,
+) -> Result<(Url, String), String> {
     let res = hls_get(client, url, headers, None).await.map_err(FetchError::into_string)?;
-    res.text().await.map_err(|e| format!("HLS playlist body error: {e}"))
+    let base = res.url().clone();
+    let bytes = read_body(res, 1024 * 1024).await.map_err(FetchError::into_string)?;
+    let text =
+        String::from_utf8(bytes).map_err(|_| String::from("invalid HLS playlist encoding"))?;
+    Ok((base, text))
 }
 
 pub(super) async fn fetch_bytes_status(
-    client: &reqwest::Client,
+    client: &crate::outbound::MediaClient,
     url: &str,
-    headers: &[(String, String)],
+    headers: &super::headers::Headers,
     byte_range: Option<(u64, u64)>,
 ) -> Result<Vec<u8>, FetchError> {
     let res = hls_get(client, url, headers, byte_range).await?;
-    res.bytes()
+    const SEGMENT_LIMIT: usize = 8 * 1024 * 1024;
+    let Some((start, end)) = byte_range else { return read_body(res, SEGMENT_LIMIT).await };
+    let invalid = || FetchError::Other("invalid HLS byte range response".into());
+    let header = res
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(invalid)?;
+    let (span, total) = header.split_once('/').ok_or_else(invalid)?;
+    if res.status() != StatusCode::PARTIAL_CONTENT
+        || !span.eq_ignore_ascii_case(&format!("bytes {start}-{end}"))
+        || !(total == "*" || total.parse::<u64>().is_ok_and(|len| len > end))
+    {
+        return Err(invalid());
+    }
+    let expected = end
+        .checked_sub(start)
+        .and_then(|n| n.checked_add(1))
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(invalid)?;
+    let bytes = read_body(res, expected.min(SEGMENT_LIMIT)).await?;
+    if bytes.len() != expected {
+        return Err(invalid());
+    }
+    Ok(bytes)
+}
+
+pub(super) async fn fetch_key(
+    client: &crate::outbound::MediaClient,
+    url: &str,
+    headers: &super::headers::Headers,
+) -> Result<Vec<u8>, FetchError> {
+    let res = hls_get(client, url, headers, None).await?;
+    read_body(res, 16).await
+}
+
+async fn read_body(mut res: reqwest::Response, limit: usize) -> Result<Vec<u8>, FetchError> {
+    let too_large = || FetchError::Other(format!("HLS response exceeds {limit} byte limit"));
+    if res.content_length().is_some_and(|len| len > limit as u64) {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = res
+        .chunk()
         .await
-        .map(|b| b.to_vec())
-        .map_err(|e| FetchError::Other(format!("HLS segment read error: {e}")))
+        .map_err(|e| FetchError::Other(format!("HLS read failed: {}", e.without_url())))?
+    {
+        if chunk.len() > limit - bytes.len() {
+            return Err(too_large());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 async fn hls_get(
-    client: &reqwest::Client,
+    client: &crate::outbound::MediaClient,
     url: &str,
-    headers: &[(String, String)],
+    headers: &super::headers::Headers,
     byte_range: Option<(u64, u64)>,
 ) -> Result<reqwest::Response, FetchError> {
-    let mut req = client.get(url);
-    for (k, v) in headers {
-        req = req.header(k.as_str(), v.as_str());
+    let mut url = Url::parse(url).map_err(|_| FetchError::Other("invalid HLS URL".into()))?;
+    let mut previous = Vec::new();
+    loop {
+        let mut req = client.get(url.clone());
+        for (k, v) in headers.for_url(&url) {
+            req = req.header(k, v);
+        }
+        if let Some(cookie) = super::Cookie::header(&headers.cookies, &url) {
+            req = req.header("Cookie", cookie);
+        }
+        if let Some((start, end)) = byte_range {
+            req = req.header(RANGE, format!("bytes={start}-{end}"));
+        }
+        let res =
+            req.send().await.map_err(|e| FetchError::Other(format!("HLS request failed: {e}")))?;
+        if res.status().is_success() {
+            return Ok(res);
+        }
+        if !matches!(res.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            return Err(FetchError::Status(res.status()));
+        }
+        let location = res
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or(FetchError::Status(res.status()))?;
+        let next = child_url(&url, location).map_err(FetchError::Other)?;
+        previous.push(url);
+        client
+            .check_hls_redirect(&previous, &next)
+            .map_err(|e| FetchError::Other(e.to_string()))?;
+        url = next;
     }
-    if let Some((start, end)) = byte_range {
-        req = req.header(RANGE, format!("bytes={start}-{end}"));
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn redaction_scopes_hls_headers_to_the_initial_origin() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+    async fn serve(listener: TcpListener, body: String) -> (bool, bool) {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") && request.len() < 4096 {
+            request.push(socket.read_u8().await.unwrap());
+        }
+        let request = String::from_utf8(request).unwrap();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+        (request.contains("fake-auth-marker"), request.contains("fake-cookie-marker"))
     }
-    let res =
-        req.send().await.map_err(|e| FetchError::Other(format!("HLS request failed: {e}")))?;
-    if !res.status().is_success() {
-        return Err(FetchError::Status(res.status()));
-    }
-    Ok(res)
+    let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let a = format!("http://{}", first.local_addr().unwrap());
+    let b = format!("http://{}", second.local_addr().unwrap());
+    let config=serde_json::from_value(serde_json::json!({"approvedOrigins":[{"origin":a,"addresses":["127.0.0.1"]},{"origin":b,"addresses":["127.0.0.1"]}]})).unwrap();
+    let ctx = crate::SourceContext::new(std::time::Duration::from_secs(3), &config).unwrap();
+    let master = tokio::spawn(serve(
+        first,
+        format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n{b}/media.m3u8\n"),
+    ));
+    let media = tokio::spawn(serve(second, "#EXTM3U\n#EXTINF:1,\na.aac\n#EXT-X-ENDLIST\n".into()));
+    let headers = vec![
+        ("Authorization".into(), "Bearer fake-auth-marker".into()),
+        ("Cookie".into(), "session=fake-cookie-marker".into()),
+    ];
+    resolve_media_playlist(&ctx.no_redirect, &a, &super::headers::Headers::new(&a, headers), false)
+        .await
+        .unwrap();
+    assert_eq!(master.await.unwrap(), (true, true));
+    assert_eq!(media.await.unwrap(), (false, false));
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn hls_manifest_rejects_more_than_one_mib() {
+    let _ = rustls_rustcrypto::provider().install_default();
+    let (addr, server) =
+        super::tests::hls_fixture(|_| ("a".repeat(1024 * 1024 + 1), "200 OK")).await;
+    let client = crate::outbound::MediaClient::fixture_loopback(addr);
+    let url = format!("http://{addr}/");
+    let result = fetch_text(&client, &url, &Default::default()).await;
+    assert!(matches!(result,Err(e) if e.contains("limit")));
+    server.abort();
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn hls_segment_rejects_more_than_eight_mib() {
+    let _ = rustls_rustcrypto::provider().install_default();
+    let (addr, server) =
+        super::tests::hls_fixture(|_| ("a".repeat(8 * 1024 * 1024 + 1), "200 OK")).await;
+    let client = crate::outbound::MediaClient::fixture_loopback(addr);
+    let url = format!("http://{addr}/");
+    let result = fetch_bytes_status(&client, &url, &Default::default(), None).await;
+    assert!(matches!(result,Err(FetchError::Other(e)) if e.contains("limit")));
+    server.abort();
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn hls_key_download_stops_after_sixteen_bytes() {
+    let _ = rustls_rustcrypto::provider().install_default();
+    let (addr, server) = super::tests::hls_fixture(|_| ("a".repeat(17), "200 OK")).await;
+    let client = crate::outbound::MediaClient::fixture_loopback(addr);
+    let url = format!("http://{addr}/key");
+    let result = fetch_key(&client, &url, &Default::default()).await;
+    assert!(matches!(result,Err(FetchError::Other(e)) if e.contains("limit")));
+    server.abort();
 }

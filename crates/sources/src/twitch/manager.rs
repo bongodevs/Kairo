@@ -21,7 +21,7 @@ struct TwitchHeaders {
 }
 
 pub struct TwitchSource {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
     headers: Mutex<Option<TwitchHeaders>>,
 }
 
@@ -60,7 +60,10 @@ impl TwitchSource {
                 break;
             }
         }
-        let html = res.text().await.map_err(|e| format!("Twitch HTML read failed: {e}"))?;
+        let html = res
+            .text()
+            .await
+            .map_err(|e| format!("Twitch HTML read failed: {}", e.without_url()))?;
         let client_id = model::extract_between(&html, "clientId=\"", "\"")
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -96,7 +99,7 @@ impl TwitchSource {
             let json = res
                 .json::<Value>()
                 .await
-                .map_err(|e| format!("invalid Twitch GraphQL JSON: {e}"))?;
+                .map_err(|e| format!("invalid Twitch GraphQL JSON: {}", e.without_url()))?;
             return Ok((json, hdrs));
         }
         Err(String::from("Twitch GraphQL authentication failed"))
@@ -181,7 +184,10 @@ impl TwitchSource {
         if !res.status().is_success() {
             return Err(format!("Twitch usher returned HTTP {}", res.status()));
         }
-        let m3u8 = res.text().await.map_err(|e| format!("Twitch playlist read failed: {e}"))?;
+        let m3u8 = res
+            .text()
+            .await
+            .map_err(|e| format!("Twitch playlist read failed: {}", e.without_url()))?;
         let stream_url = model::pick_stream_playlist_url(&m3u8)
             .ok_or_else(|| String::from("Twitch returned no playable HLS stream"))?;
         Ok((stream_url, hdrs))

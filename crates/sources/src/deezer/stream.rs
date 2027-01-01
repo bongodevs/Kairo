@@ -24,7 +24,7 @@ type ByteStream = Pin<Box<dyn Stream<Item = Result<Vec<u8>, reqwest::Error>> + S
 type SeekFut = Pin<Box<dyn Future<Output = Result<(ByteStream, Option<u64>), String>> + Send>>;
 
 pub(crate) struct DeezerInput {
-    pub client: reqwest::Client,
+    pub client: crate::outbound::MediaClient,
     pub url: String,
     pub key: [u8; 16],
     pub content_length: Option<u64>,
@@ -75,7 +75,7 @@ impl Compose for DeezerInput {
 }
 
 async fn open_stream(
-    client: &reqwest::Client,
+    client: &crate::outbound::MediaClient,
     url: &str,
     offset: Option<u64>,
 ) -> Result<(ByteStream, Option<u64>), String> {
@@ -113,7 +113,7 @@ struct PendingSeek {
 }
 
 struct DeezerStream {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
     url: String,
     key: [u8; 16],
     len: Option<u64>,

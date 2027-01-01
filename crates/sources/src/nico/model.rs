@@ -150,36 +150,6 @@ pub(crate) fn select_domand(data: &Value) -> Option<DomandSelection> {
     Some(DomandSelection { access_right_key, outputs: vec![pair] })
 }
 
-pub(crate) fn extract_hls_audio_url(master_m3u8: &str, base_url: &str) -> Option<String> {
-    let base_prefix = base_url.split('?').next().unwrap_or(base_url);
-    let base_dir = base_prefix.rsplit_once('/').map_or(base_prefix, |(d, _)| d);
-    let mut best: Option<(u64, String)> = None;
-
-    for raw in master_m3u8.lines() {
-        let line = raw.trim();
-        if !line.starts_with("#EXT-X-MEDIA:") || !line.contains("TYPE=AUDIO") {
-            continue;
-        }
-        let Some(after) = line.split_once("URI=\"") else {
-            continue;
-        };
-        let Some((uri, _)) = after.1.split_once('"') else {
-            continue;
-        };
-        let resolved = if uri.starts_with("http://") || uri.starts_with("https://") {
-            uri.to_owned()
-        } else {
-            let trimmed = uri.trim_start_matches("./");
-            format!("{base_dir}/{trimmed}")
-        };
-        let is_default = u64::from(line.contains("DEFAULT=YES"));
-        if best.as_ref().is_none_or(|(score, _)| is_default > *score) {
-            best = Some((is_default, resolved));
-        }
-    }
-    best.map(|(_, url)| url)
-}
-
 pub(crate) fn build_dmc_session_payload(session: &Value) -> Option<Value> {
     let videos: Vec<String> = session
         .get("videos")
