@@ -409,8 +409,18 @@ impl AudioFilter for KairoFilterChain {
         self.drain_to_output(output, max_frames, channels)
     }
 
+    fn finish(&mut self) {
+        if let Some(timescale) = &mut self.timescale {
+            let pending = &mut self.pending;
+            let _ = timescale.drain(|chunk| pending.extend(chunk.iter().copied()));
+        }
+    }
+
     fn reset(&mut self) {
         self.pending.clear();
+        if let Some(f) = self.vibrato.as_mut() {
+            f.reset();
+        }
         if let Some(f) = self.high_pass.as_mut() {
             f.reset();
         }
@@ -456,3 +466,6 @@ impl AudioFilter for KairoFilterChain {
             && self.tape.as_ref().is_none_or(|t| t.is_idle())
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -34,7 +34,7 @@ struct AppCreds {
 }
 
 pub struct QobuzSource {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
     user_token: String,
     static_app_id: Option<String>,
     static_app_secret: Option<String>,
@@ -82,7 +82,7 @@ impl QobuzSource {
             .map_err(|e| format!("Qobuz login page failed: {e}"))?
             .text()
             .await
-            .map_err(|e| format!("Qobuz login page read failed: {e}"))?;
+            .map_err(|e| format!("Qobuz login page read failed: {}", e.without_url()))?;
         let bundle_path = model::extract_app_credentials(&html)
             .ok_or_else(|| String::from("Qobuz bundle URL not found"))?;
         let js = self
@@ -93,7 +93,7 @@ impl QobuzSource {
             .map_err(|e| format!("Qobuz bundle fetch failed: {e}"))?
             .text()
             .await
-            .map_err(|e| format!("Qobuz bundle read failed: {e}"))?;
+            .map_err(|e| format!("Qobuz bundle read failed: {}", e.without_url()))?;
         let (app_id, app_secret) = model::parse_bundle_credentials(&js)?;
         let out = AppCreds {
             app_id: self.static_app_id.clone().unwrap_or(app_id),
@@ -120,7 +120,10 @@ impl QobuzSource {
         if !res.status().is_success() {
             return Err(format!("Qobuz API returned HTTP {}", res.status()));
         }
-        let val = res.json::<Value>().await.map_err(|e| format!("invalid Qobuz JSON: {e}"))?;
+        let val = res
+            .json::<Value>()
+            .await
+            .map_err(|e| format!("invalid Qobuz JSON: {}", e.without_url()))?;
         Ok(Some(val))
     }
 
@@ -273,8 +276,10 @@ impl QobuzSource {
             .send()
             .await
             .map_err(|e| format!("Qobuz suggest failed: {e}"))?;
-        let json: Value =
-            res.json().await.map_err(|e| format!("invalid Qobuz suggest JSON: {e}"))?;
+        let json: Value = res
+            .json()
+            .await
+            .map_err(|e| format!("invalid Qobuz suggest JSON: {}", e.without_url()))?;
         let tracks: Vec<Track> = json
             .pointer("/tracks/items")
             .and_then(Value::as_array)

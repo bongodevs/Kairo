@@ -79,7 +79,7 @@ impl GaanaOptions {
 }
 
 pub struct GaanaSource {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
     stream_crypto: Option<StreamCrypto>,
     stream_quality: String,
     search_limit: usize,
@@ -142,7 +142,7 @@ impl GaanaSource {
         if !res.status().is_success() {
             return Err(format!("Gaana API returned HTTP {}", res.status()));
         }
-        res.json::<Value>().await.map_err(|e| format!("invalid Gaana JSON: {e}"))
+        res.json::<Value>().await.map_err(|e| format!("invalid Gaana JSON: {}", e.without_url()))
     }
 
     async fn song_page_track(&self, seokey: &str) -> Result<Option<Track>, String> {
@@ -157,7 +157,8 @@ impl GaanaSource {
         if !res.status().is_success() {
             return Ok(None);
         }
-        let html = res.text().await.map_err(|e| format!("Gaana page body error: {e}"))?;
+        let html =
+            res.text().await.map_err(|e| format!("Gaana page body error: {}", e.without_url()))?;
         Ok(model::parse_ssr_song_track(&html)
             .and_then(|v| model::parse_track(&v, &self.stream_quality)))
     }
@@ -383,8 +384,10 @@ impl GaanaSource {
         if !res.status().is_success() {
             return Err(format!("Gaana stream API returned HTTP {}", res.status()));
         }
-        let json: Value =
-            res.json().await.map_err(|e| format!("invalid Gaana stream JSON: {e}"))?;
+        let json: Value = res
+            .json()
+            .await
+            .map_err(|e| format!("invalid Gaana stream JSON: {}", e.without_url()))?;
         if json.get("api_status").and_then(Value::as_str) != Some("success") {
             return Err(String::from("Gaana returned no playable stream URL"));
         }

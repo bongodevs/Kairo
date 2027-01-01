@@ -18,6 +18,9 @@ use crate::players::GuildId;
 use crate::players::settings::PlayerRuntime;
 use crate::server::session::{SessionSink, SessionStore, UpdateQueue};
 use crate::telemetry::metrics::AppMetrics;
+mod phase2;
+mod phase3;
+mod phase5;
 
 fn make_track(id: &str) -> Track {
     TrackBuilder::new(
@@ -42,16 +45,22 @@ fn make_track(id: &str) -> Track {
     .build()
 }
 
-async fn test_player() -> (Arc<GuildPlayer>, mpsc::Receiver<String>) {
-    let sources = Arc::new(
-        SourceRegistry::new(
+async fn test_player(
+    media: &kairo_sources::outbound::MediaConfig,
+) -> (Arc<GuildPlayer>, mpsc::Receiver<String>) {
+    player_with_sources(
+        SourceRegistry::with_media(
             &AudioSourcesConfig::default(),
             &SourcesConfig::default(),
             &LyricsConfig::default(),
             Duration::from_secs(5),
+            media,
         )
         .unwrap(),
-    );
+    )
+}
+
+fn player_with_sources(sources: SourceRegistry) -> (Arc<GuildPlayer>, mpsc::Receiver<String>) {
     let sessions = Arc::new(SessionStore::new(60));
     sessions.reserve_for("s1", 1);
     let updates = Arc::new(UpdateQueue::default());
@@ -59,13 +68,14 @@ async fn test_player() -> (Arc<GuildPlayer>, mpsc::Receiver<String>) {
     let (cancel_tx, _cancel_rx) = watch::channel(None);
     sessions.attach_sink("s1", SessionSink { messages: msg_tx, updates, cancel: cancel_tx });
     let runtime = PlayerRuntime {
-        sources,
+        sources: Arc::new(sources),
         codecs: Arc::new(TrackCodecs::new()),
         sessions,
         metrics: Arc::new(AppMetrics::default()),
         scheduler: Scheduler::default(),
         session_id: String::from("s1"),
         bitrate: Bitrate::Bits(128_000),
+        voice_policy: Arc::default(),
         connect_timeout: Duration::from_secs(5),
         default_crossfade: None,
         frame_buffer_duration: Duration::from_secs(5),
@@ -76,7 +86,13 @@ async fn test_player() -> (Arc<GuildPlayer>, mpsc::Receiver<String>) {
 }
 
 async fn player_with_track() -> (Arc<GuildPlayer>, mpsc::Receiver<String>, ActiveTrack) {
-    let (player, rx) = test_player().await;
+    player_with_media(&Default::default()).await
+}
+
+async fn player_with_media(
+    media: &kairo_sources::outbound::MediaConfig,
+) -> (Arc<GuildPlayer>, mpsc::Receiver<String>, ActiveTrack) {
+    let (player, rx) = test_player(media).await;
     let handle =
         player.with_driver(|driver| driver.play_only(SbTrack::from(Input::from(Vec::<u8>::new()))));
     let active = ActiveTrack {
@@ -112,9 +128,31 @@ fn assert_no_event(rx: &mut mpsc::Receiver<String>, context: &str) {
     assert!(rx.try_recv().is_err(), "{context}");
 }
 
+async fn signal_overlap(player: &Arc<GuildPlayer>) {
+    use songbird::events::{EventContext, EventHandler};
+
+    let generation = {
+        let state = locked(&player.fade_state);
+        let FadeState::Active(fade) = &*state else {
+            panic!("expected active crossfade");
+        };
+        fade.in_generation
+    };
+    CrossfadeStartHandler { player: Arc::downgrade(player), generation }
+        .act(&EventContext::Track(&[]))
+        .await;
+}
+
 #[tokio::test]
 async fn queued_track_is_prepared_before_the_fade_window() {
-    let (player, mut rx, first) = player_with_track().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut media = kairo_sources::outbound::MediaConfig::default();
+    media.approved_origins.push(kairo_sources::outbound::MediaOrigin {
+        origin: format!("http://{addr}"),
+        addresses: vec![addr.ip().to_string().try_into().unwrap()],
+    });
+    let (player, mut rx, first) = player_with_media(&media).await;
     player.set_crossfade(Some(Some(CrossfadeOptions {
         duration_ms: 5_000,
         manual_duration_ms: 300,
@@ -122,7 +160,6 @@ async fn queued_track_is_prepared_before_the_fade_window() {
         gapless: true,
     })));
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let uri = format!("http://{}/next.wav", listener.local_addr().unwrap());
     let mut next = make_track("second");
     let mut info = next.info().unwrap().clone();
@@ -153,7 +190,7 @@ async fn queued_track_is_prepared_before_the_fade_window() {
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
 
     // Reproduce the old cold transition using the same source and player settings.
-    let (cold, _, _) = player_with_track().await;
+    let (cold, _, _) = player_with_media(&media).await;
     cold.set_crossfade(Some(player.effective_crossfade_options()));
     *locked(&cold.next_track) = Some(next.make_clone());
     let cold_started = Instant::now();
@@ -188,6 +225,7 @@ async fn queued_track_is_prepared_before_the_fade_window() {
         cold_elapsed.as_millis(),
         started.elapsed().as_millis()
     );
+    signal_overlap(&player).await;
     assert_event(&mut rx, "TrackEndEvent", "first", Some("crossfade"));
     assert_event(&mut rx, "TrackStartEvent", "second", None);
 
@@ -229,6 +267,7 @@ async fn crossfade_emits_end_then_start_once_and_promotes_without_duplicates() {
         .unwrap();
     assert!(player.has_active_fade());
 
+    signal_overlap(&player).await;
     assert_event(&mut rx, "TrackEndEvent", "first", Some("crossfade"));
     assert_event(&mut rx, "TrackStartEvent", "second", None);
     assert_no_event(&mut rx, "crossfade start emitted extra events");
@@ -310,6 +349,7 @@ async fn stop_seek_replacement_and_cleanup_close_announced_fade_once() {
             )
             .await
             .unwrap();
+        signal_overlap(&player).await;
         assert_event(&mut rx, "TrackEndEvent", "first", Some("crossfade"));
         assert_event(&mut rx, "TrackStartEvent", "second", None);
 
@@ -346,6 +386,7 @@ async fn repeated_fade_after_cancel_still_announces_successor_once() {
         )
         .await
         .unwrap();
+    signal_overlap(&player).await;
     assert_event(&mut rx, "TrackEndEvent", "first", Some("crossfade"));
     assert_event(&mut rx, "TrackStartEvent", "second", None);
 
@@ -358,6 +399,7 @@ async fn repeated_fade_after_cancel_still_announces_successor_once() {
         .begin_fade(&first, restored, Input::from(Vec::<u8>::new()), 5_000, CrossfadeCurve::Linear)
         .await
         .unwrap();
+    signal_overlap(&player).await;
     assert_event(&mut rx, "TrackStartEvent", "second", None);
     assert_no_event(&mut rx, "repeated fade duplicated outgoing end");
 
@@ -378,6 +420,7 @@ async fn incoming_end_during_overlap_emits_single_end_and_outgoing_never_duplica
         )
         .await
         .unwrap();
+    signal_overlap(&player).await;
     assert_event(&mut rx, "TrackEndEvent", "first", Some("crossfade"));
     assert_event(&mut rx, "TrackStartEvent", "second", None);
 
@@ -417,7 +460,7 @@ async fn cancel_before_announcement_emits_no_orphan_events() {
 
     player.clear_fade("stopped").await;
     assert_no_event(&mut rx, "unannounced fade emitted an event");
-    player.announce_fade_start(&first, &second, in_generation, 0).await;
+    player.announce_fade_start(in_generation).await;
     assert_no_event(&mut rx, "cancelled fade was announced later");
     assert!(!player.has_active_fade());
 }
@@ -441,7 +484,7 @@ async fn outgoing_end_before_announcement_emits_once_and_late_announce_is_noop()
     player.handle_track_end(first.generation, &first.track, &first.end_emitted, "finished").await;
     assert_event(&mut rx, "TrackEndEvent", "first", Some("crossfade"));
     assert_event(&mut rx, "TrackStartEvent", "second", None);
-    player.announce_fade_start(&first, &second, in_generation, 0).await;
+    player.announce_fade_start(in_generation).await;
     assert_no_event(&mut rx, "late announcement emitted duplicates");
     assert_eq!(locked(&player.current).as_ref().unwrap().generation, in_generation);
 }

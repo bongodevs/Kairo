@@ -62,7 +62,7 @@ pub(crate) async fn request_log_middleware(
     let log_enabled = state.request_log.enabled;
     let path = if log_enabled { req.uri().path().to_owned() } else { String::new() };
     let query = (log_enabled && state.request_log.include_query_string)
-        .then(|| req.uri().query().map(str::to_owned))
+        .then(|| req.uri().query().map(|_| "[redacted]"))
         .flatten();
     let remote = (log_enabled && state.request_log.include_client_info)
         .then(|| req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.to_string()))
@@ -72,7 +72,7 @@ pub(crate) async fn request_log_middleware(
         tracing::info!(
             %method,
             %path,
-            query = query.as_deref(),
+            query,
             remote = remote.as_deref(),
             "http request started"
         );
@@ -85,7 +85,7 @@ pub(crate) async fn request_log_middleware(
         tracing::info!(
             %method,
             %path,
-            query = query.as_deref(),
+            query,
             remote = remote.as_deref(),
             status = response.status().as_u16(),
             elapsed_ms,
@@ -147,4 +147,45 @@ pub(crate) async fn api_version_header(req: Request, next: Next) -> Response {
         .headers_mut()
         .insert(HeaderName::from_static("lavalink-api-version"), HeaderValue::from_static("4"));
     response
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn redaction_covers_request_start_and_completion() {
+    use axum::handler::Handler;
+    use std::sync::{Arc, Mutex};
+    let mut config = crate::config::Config::defaults();
+    config.logging.request.enabled = true;
+    config.logging.request.include_query_string = true;
+    config.logging.request.before_request = true;
+    let state = AppState::from_config(&config).await.unwrap();
+    #[derive(Clone, Default)]
+    struct Output(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Output {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let output = Output::default();
+    let capture = output.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(move || capture.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let handler = (|| async { StatusCode::OK })
+        .layer(axum::middleware::from_fn_with_state(state, request_log_middleware));
+    let request = Request::builder()
+        .uri("/v4/loadtracks?identifier=https%3A%2F%2Fmedia.example%2Fa%3Fsig%3Dfake-query-marker")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    assert_eq!(handler.call(request, ()).await.status(), StatusCode::OK);
+    let log = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("http request started") && log.contains("http request completed"));
+    assert!(!log.contains("fake-query-marker") && !log.contains("media.example"));
 }

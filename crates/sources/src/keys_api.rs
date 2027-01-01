@@ -56,7 +56,7 @@ struct SlotState {
 
 #[derive(Clone)]
 pub(crate) struct KeysApiClient {
-    http: reqwest::Client,
+    http: crate::outbound::MediaClient,
     base_url: String,
     token: String,
     timeout: Duration,
@@ -67,7 +67,10 @@ pub(crate) struct KeysApiClient {
 }
 
 impl KeysApiClient {
-    pub(crate) fn from_sources_config(cfg: &SourcesConfig, http: reqwest::Client) -> Option<Self> {
+    pub(crate) fn from_sources_config(
+        cfg: &SourcesConfig,
+        http: crate::outbound::MediaClient,
+    ) -> Option<Self> {
         let mut parsed = cfg
             .extra
             .get("keysApi")
@@ -186,8 +189,10 @@ impl KeysApiClient {
         if !res.status().is_success() {
             return Err(format!("keys-api returned HTTP {} for '{slug}'", res.status()));
         }
-        let body: Value =
-            res.json().await.map_err(|e| format!("invalid keys-api JSON for '{slug}': {e}"))?;
+        let body: Value = res
+            .json()
+            .await
+            .map_err(|e| format!("invalid keys-api JSON for '{slug}': {}", e.without_url()))?;
         let id = body
             .get("id")
             .and_then(Value::as_str)

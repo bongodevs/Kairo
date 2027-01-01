@@ -98,26 +98,34 @@ pub(crate) async fn websocket(
         },
     };
 
-    tracing::info!(
-        session_id = %session_id,
-        user_id,
-        resumed,
-        client_name = client_name.as_deref().unwrap_or("unknown"),
-        "websocket session connected"
-    );
-
-    let (tx, rx) = mpsc::channel(OUTBOUND_EVENTS);
-    let updates = Arc::new(UpdateQueue::default());
-    let (cancel_tx, cancel_rx) = watch::channel(None);
-    let sink = SessionSink { messages: tx, updates: Arc::clone(&updates), cancel: cancel_tx };
-    if !state.sessions.attach_sink(&session_id, sink) {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    }
-    state.metrics.record_ws_connect(resumed);
-
-    let mut response = ws.on_upgrade(move |socket| {
-        run_socket(socket, state, session_id, resumed, rx, updates, cancel_rx)
-    });
+    let failed_sessions = Arc::clone(&state.sessions);
+    let failed_id = session_id.clone();
+    let mut response = ws
+        .on_failed_upgrade(move |err| {
+            tracing::debug!(session_id = %failed_id, %err, "websocket upgrade failed");
+            if let Some(closed) = failed_sessions.close_or_pause(&failed_id, Vec::new()) {
+                tokio::spawn(closed.shutdown());
+            }
+        })
+        .on_upgrade(move |socket| async move {
+            let (tx, rx) = mpsc::channel(OUTBOUND_EVENTS);
+            let updates = Arc::new(UpdateQueue::default());
+            let (cancel_tx, cancel_rx) = watch::channel(None);
+            let sink =
+                SessionSink { messages: tx, updates: Arc::clone(&updates), cancel: cancel_tx };
+            if !state.sessions.attach_sink(&session_id, sink) {
+                return;
+            }
+            state.metrics.record_ws_connect(resumed);
+            tracing::info!(
+                session_id = %session_id,
+                user_id,
+                resumed,
+                client_name = client_name.as_deref().unwrap_or("unknown"),
+                "websocket session connected"
+            );
+            run_socket(socket, state, session_id, resumed, rx, updates, cancel_rx).await;
+        });
     if let Ok(value) = HeaderValue::from_str(if resumed { "true" } else { "false" }) {
         response.headers_mut().insert(HeaderName::from_static("session-resumed"), value);
     }
@@ -191,6 +199,17 @@ async fn run_socket(
             let unsent = collect_unsent(remaining, &mut rx);
             cleanup_session(&state, &session_id, unsent).await;
             return;
+        }
+        if let Some(players) = state.sessions.list_players(&session_id) {
+            for player in players {
+                if let Some(msg) = player.update_message().await
+                    && !send_ws(&mut socket, &session_id, Message::Text(Utf8Bytes::from(msg))).await
+                {
+                    let unsent = collect_unsent(Vec::new(), &mut rx);
+                    cleanup_session(&state, &session_id, unsent).await;
+                    return;
+                }
+            }
         }
     }
 
@@ -293,3 +312,6 @@ async fn cleanup_session(state: &AppState, session_id: &str, unsent: Vec<String>
         closed.shutdown().await;
     }
 }
+
+#[cfg(test)]
+mod tests;

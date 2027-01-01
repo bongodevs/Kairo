@@ -34,7 +34,7 @@ struct CachedToken {
 }
 
 pub struct TidalSource {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
     static_token: Option<String>,
     country_code: String,
     playlist_load_limit: usize,
@@ -96,8 +96,10 @@ impl TidalSource {
         if !res.status().is_success() {
             return Err(format!("Tidal token bundle returned HTTP {}", res.status()));
         }
-        let script =
-            res.text().await.map_err(|e| format!("Tidal token bundle read failed: {e}"))?;
+        let script = res
+            .text()
+            .await
+            .map_err(|e| format!("Tidal token bundle read failed: {}", e.without_url()))?;
         let mut caps = model::client_id_regex().captures_iter(&script);
         caps.next();
         let value = caps
@@ -135,7 +137,10 @@ impl TidalSource {
             if !res.status().is_success() {
                 return Err(format!("Tidal API returned HTTP {status}"));
             }
-            let json = res.json::<Value>().await.map_err(|e| format!("invalid Tidal JSON: {e}"))?;
+            let json = res
+                .json::<Value>()
+                .await
+                .map_err(|e| format!("invalid Tidal JSON: {}", e.without_url()))?;
             return Ok(Some(json));
         }
         Err(String::from("Tidal authentication failed"))

@@ -9,8 +9,7 @@ use songbird::input::Input;
 use super::model::{self, SOURCE};
 use super::router::{self, RouteKind};
 use crate::common::{
-    clean_opt, encode_uri_component, id_str, load_error, no_redirect_client, parse_tracks,
-    playlist_with_meta,
+    clean_opt, encode_uri_component, id_str, load_error, parse_tracks, playlist_with_meta,
 };
 use crate::config::SourcesConfig;
 use crate::source::{AudioSource, LoadOutcome, SourceContext};
@@ -32,8 +31,8 @@ impl Default for AudiusOptions {
 }
 
 pub struct AudiusSource {
-    client: reqwest::Client,
-    no_redirect: reqwest::Client,
+    client: crate::outbound::MediaClient,
+    no_redirect: crate::outbound::MediaClient,
     allow_search: bool,
     app_name: String,
     search_limit: usize,
@@ -42,7 +41,7 @@ pub struct AudiusSource {
 pub(crate) fn build(cfg: &SourcesConfig, ctx: &SourceContext) -> Option<AudiusSource> {
     let (_, opts) = cfg.provider::<AudiusOptions>(SOURCE)?;
     let app_name = clean_opt(Some(opts.app_name)).unwrap_or_else(|| String::from("kairo"));
-    let no_redirect = no_redirect_client(ctx.timeout(), ctx.http());
+    let no_redirect = ctx.no_redirect.clone();
     tracing::info!(app_name = %app_name, "audius source ready");
     Some(AudiusSource {
         client: ctx.http().clone(),
@@ -70,7 +69,10 @@ impl AudiusSource {
         if !res.status().is_success() {
             return Err(format!("Audius API returned HTTP {}", res.status()));
         }
-        res.json::<Value>().await.map(Some).map_err(|e| format!("invalid Audius JSON: {e}"))
+        res.json::<Value>()
+            .await
+            .map(Some)
+            .map_err(|e| format!("invalid Audius JSON: {}", e.without_url()))
     }
 
     async fn search(&self, query: &str) -> Result<LoadOutcome, String> {

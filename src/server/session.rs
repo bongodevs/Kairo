@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep, sleep_until};
 
 use crate::players::{GuildId, GuildPlayer, PlayerRegistry, PlayerRuntime};
 use crate::utils::locked;
@@ -49,6 +50,7 @@ struct Session {
     outbound: Option<SessionSink>,
     resuming: bool,
     timeout: i64,
+    resume_deadline: Option<Instant>,
     backlog: VecDeque<String>,
 }
 
@@ -62,6 +64,7 @@ impl Session {
             outbound: None,
             resuming: false,
             timeout,
+            resume_deadline: None,
             backlog: VecDeque::new(),
         }
     }
@@ -146,6 +149,7 @@ impl SessionStore {
         let mut sessions = locked(&self.inner);
         if let Some(session) = sessions.open.get_mut(session_id) {
             session.outbound = Some(sink);
+            session.resume_deadline = None;
             return true;
         }
         false
@@ -320,6 +324,25 @@ impl SessionStore {
         }
     }
 
+    pub(crate) fn try_send_stuck(&self, session_id: &str, message: String) -> bool {
+        let mut sessions = locked(&self.inner);
+        if let Some(session) = sessions.open.get_mut(session_id) {
+            let message = if let Some(sink) = session.outbound.as_ref() {
+                match sink.messages.try_send(message) {
+                    Ok(()) => return true,
+                    Err(mpsc::error::TrySendError::Full(_)) => return false,
+                    Err(mpsc::error::TrySendError::Closed(message)) => message,
+                }
+            } else {
+                message
+            };
+            session.push_backlog(message);
+        } else if let Some(paused) = sessions.paused.get_mut(session_id) {
+            paused.session.push_backlog(message);
+        }
+        true
+    }
+
     pub(crate) fn close_or_pause(
         self: &Arc<Self>,
         session_id: &str,
@@ -333,10 +356,11 @@ impl SessionStore {
                 session.push_backlog(msg);
             }
             let window = Duration::from_secs(u64::try_from(session.timeout).unwrap_or(0));
+            let deadline = *session.resume_deadline.get_or_insert_with(|| sleep(window).deadline());
             let store = Arc::clone(self);
             let id = session_id.to_owned();
             let expiry = tokio::spawn(async move {
-                tokio::time::sleep(window).await;
+                sleep_until(deadline).await;
                 let players = {
                     let mut sessions = locked(&store.inner);
                     sessions.paused.remove(&id).map(|p| p.session.registry.drain())

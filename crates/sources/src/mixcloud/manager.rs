@@ -27,7 +27,7 @@ impl Default for MixcloudOptions {
 }
 
 pub struct MixcloudSource {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
     search_limit: usize,
     playlist_load_limit: usize,
 }
@@ -57,7 +57,10 @@ impl MixcloudSource {
         if !res.status().is_success() {
             return Err(format!("Mixcloud REST returned HTTP {}", res.status()));
         }
-        res.json::<Value>().await.map(Some).map_err(|e| format!("invalid Mixcloud JSON: {e}"))
+        res.json::<Value>()
+            .await
+            .map(Some)
+            .map_err(|e| format!("invalid Mixcloud JSON: {}", e.without_url()))
     }
 
     async fn graphql_cloudcast(&self, username: &str, slug: &str) -> Result<Option<Value>, String> {
@@ -85,8 +88,10 @@ impl MixcloudSource {
         if !res.status().is_success() {
             return Err(format!("Mixcloud GraphQL returned HTTP {}", res.status()));
         }
-        let body: Value =
-            res.json().await.map_err(|e| format!("invalid Mixcloud GraphQL JSON: {e}"))?;
+        let body: Value = res
+            .json()
+            .await
+            .map_err(|e| format!("invalid Mixcloud GraphQL JSON: {}", e.without_url()))?;
         Ok(body.pointer("/data/cloudcastLookup").filter(|v| !v.is_null()).cloned())
     }
 

@@ -24,7 +24,7 @@ struct VkOptions {
 }
 
 pub struct VkMusicSource {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
     token: String,
     playlist_load_limit: usize,
     artist_load_limit: usize,
@@ -58,7 +58,8 @@ impl VkMusicSource {
         if !res.status().is_success() {
             return Err(format!("VK Music API returned HTTP {}", res.status()));
         }
-        let val: Value = res.json().await.map_err(|e| format!("invalid VK Music JSON: {e}"))?;
+        let val: Value =
+            res.json().await.map_err(|e| format!("invalid VK Music JSON: {}", e.without_url()))?;
         if let Some(msg) = val.pointer("/error/error_msg").and_then(Value::as_str) {
             return Err(format!("VK Music API error: {msg}"));
         }
@@ -322,5 +323,34 @@ impl AudioSource for VkMusicSource {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| String::from("VK track missing playable URL"))?;
         Ok(ctx.http_input(url))
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn redaction_covers_provider_load_errors() {
+    use reqwest::dns::{Name, Resolve, Resolving};
+    use std::sync::Arc;
+    struct Offline;
+    impl Resolve for Offline {
+        fn resolve(&self, _: Name) -> Resolving {
+            Box::pin(async { Err(std::io::Error::other("fixture offline").into()) })
+        }
+    }
+    let _ = rustls_rustcrypto::provider().install_default();
+    let client =
+        reqwest::Client::builder().no_proxy().dns_resolver(Arc::new(Offline)).build().unwrap();
+    let source = VkMusicSource {
+        client: crate::outbound::MediaClient::fixture_transport(client),
+        token: "fake-provider-marker".into(),
+        playlist_load_limit: 1,
+        artist_load_limit: 1,
+    };
+    let LoadOutcome::Error { message, cause, .. } = source.resolve("vksearch:fixture").await else {
+        panic!("expected a load error")
+    };
+    assert!(message.contains("VK Music request failed"));
+    for field in [message, cause] {
+        assert!(!field.contains("fake-provider-marker") && !field.contains(API_BASE));
     }
 }

@@ -44,6 +44,12 @@ impl Vibrato {
         }
     }
 
+    pub fn reset(&mut self) {
+        self.buffers.fill([0.0; STORAGE_FRAMES]);
+        self.write = 0;
+        self.phase = 0.0;
+    }
+
     #[must_use]
     pub fn phase(&self) -> f32 {
         self.phase

@@ -12,8 +12,7 @@ use songbird::input::Input;
 use super::model::{self, SOURCE};
 use super::router::{self, RouteKind};
 use crate::common::{
-    clean_opt, encode_uri_component, load_error, no_redirect_client, now_ms, parse_tracks,
-    playlist_with_meta,
+    clean_opt, encode_uri_component, load_error, now_ms, parse_tracks, playlist_with_meta,
 };
 use crate::config::SourcesConfig;
 use crate::source::{AudioSource, LoadOutcome, SourceContext};
@@ -44,8 +43,8 @@ struct CachedClientId {
 }
 
 pub struct SoundCloudSource {
-    client: reqwest::Client,
-    no_redirect: reqwest::Client,
+    client: crate::outbound::MediaClient,
+    no_redirect: crate::outbound::MediaClient,
     static_client_id: Option<String>,
     allow_search: bool,
     filter_previews: bool,
@@ -55,7 +54,7 @@ pub struct SoundCloudSource {
 pub(crate) fn build(cfg: &SourcesConfig, ctx: &SourceContext) -> Option<SoundCloudSource> {
     let (_common, opts) = cfg.provider::<SoundCloudOptions>(SOURCE)?;
     let static_client_id = clean_opt(opts.client_id);
-    let no_redirect = no_redirect_client(ctx.timeout(), ctx.http());
+    let no_redirect = ctx.no_redirect.clone();
 
     tracing::info!(allow_search = opts.allow_search, "soundcloud source ready");
     Some(SoundCloudSource {
@@ -90,7 +89,7 @@ impl SoundCloudSource {
             .map_err(|e| format!("SoundCloud home request failed: {e}"))?
             .text()
             .await
-            .map_err(|e| format!("SoundCloud home read failed: {e}"))?;
+            .map_err(|e| format!("SoundCloud home read failed: {}", e.without_url()))?;
 
         let script_url = model::page_script_regex()
             .find_iter(&html)
@@ -108,7 +107,7 @@ impl SoundCloudSource {
             .map_err(|e| format!("SoundCloud script fetch failed: {e}"))?
             .text()
             .await
-            .map_err(|e| format!("SoundCloud script read failed: {e}"))?;
+            .map_err(|e| format!("SoundCloud script read failed: {}", e.without_url()))?;
 
         let id = model::client_id_regex()
             .captures(&script)
@@ -144,8 +143,10 @@ impl SoundCloudSource {
             if !res.status().is_success() {
                 return Err(format!("SoundCloud API returned HTTP {status}"));
             }
-            let val: Value =
-                res.json().await.map_err(|e| format!("invalid SoundCloud JSON: {e}"))?;
+            let val: Value = res
+                .json()
+                .await
+                .map_err(|e| format!("invalid SoundCloud JSON: {}", e.without_url()))?;
             return Ok(Some(val));
         }
         Err(String::from("SoundCloud authentication failed"))
@@ -277,7 +278,7 @@ impl SoundCloudSource {
             .map_err(|e| format!("SoundCloud likes page failed: {e}"))?
             .text()
             .await
-            .map_err(|e| format!("SoundCloud likes read failed: {e}"))?;
+            .map_err(|e| format!("SoundCloud likes read failed: {}", e.without_url()))?;
         let Some(caps) = model::liked_user_regex().captures(&html) else {
             return Ok(LoadOutcome::Empty);
         };

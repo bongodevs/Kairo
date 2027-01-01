@@ -28,17 +28,18 @@ const MAX_CACHED_KEYS: usize = 16;
 const MAX_STALLED_POLLS: usize = 12;
 
 pub(crate) struct LiveHlsInput {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
     url: String,
-    headers: Vec<(String, String)>,
+    headers: super::headers::Headers,
 }
 
 impl LiveHlsInput {
     pub(crate) fn new(
-        client: reqwest::Client,
+        client: crate::outbound::MediaClient,
         url: String,
         headers: Vec<(String, String)>,
     ) -> Self {
+        let headers = super::headers::Headers::new(&url, headers);
         Self { client, url, headers }
     }
 }
@@ -62,7 +63,7 @@ impl Compose for LiveHlsInput {
             resolve_media_playlist(&self.client, &self.url, &self.headers, true)
                 .await
                 .map_err(|err| AudioStreamError::Fail(err.into()))?;
-        if initial.segments.is_empty() && initial.init_segment.is_none() {
+        if initial.segments.is_empty() {
             return Err(AudioStreamError::Fail("HLS playlist contained no segments".into()));
         }
 
@@ -103,7 +104,7 @@ impl Compose for LiveHlsInput {
 
 #[derive(Default)]
 struct LiveQueue {
-    chunks: VecDeque<(Vec<u8>, usize)>,
+    chunks: VecDeque<(Box<[u8]>, usize)>,
     buffered_bytes: usize,
     finished: bool,
     error: Option<String>,
@@ -138,17 +139,17 @@ impl AsyncRead for LiveHlsStream {
                     return Poll::Ready(Err(io::Error::other("HLS live queue poisoned")));
                 };
 
-                let copy_info = guard.chunks.front_mut().map(|(chunk, offset)| {
+                let copied = guard.chunks.front_mut().map(|(chunk, offset)| {
                     let avail = chunk.len().saturating_sub(*offset);
                     let copy_len = avail.min(buf.remaining());
                     buf.put_slice(&chunk[*offset..*offset + copy_len]);
                     *offset += copy_len;
-                    (copy_len, *offset >= chunk.len())
+                    (copy_len, *offset, chunk.len())
                 });
 
-                if let Some((copy_len, exhausted)) = copy_info {
+                if let Some((copy_len, offset, len)) = copied {
                     guard.buffered_bytes = guard.buffered_bytes.saturating_sub(copy_len);
-                    if exhausted {
+                    if offset == len {
                         guard.chunks.pop_front();
                     }
                     (true, None, false, None)
@@ -202,41 +203,38 @@ impl AsyncMediaSource for LiveHlsStream {
     }
 }
 
+type Location = (String, Option<(u64, u64)>);
+
+#[derive(Default)]
 struct SeenSegments {
-    uris: VecDeque<String>,
+    locations: VecDeque<Location>,
     last_seq: Option<u64>,
 }
 
 impl SeenSegments {
-    fn new() -> Self {
-        Self { uris: VecDeque::with_capacity(MAX_SEEN_URIS), last_seq: None }
-    }
-
     fn is_new(&self, seg: &Segment) -> bool {
-        if let Some(last) = self.last_seq
-            && seg.seq > 0
-            && seg.seq <= last
-        {
-            return false;
+        if let Some(seq) = seg.seq {
+            return self.last_seq.is_none_or(|last| seq > last);
         }
-        !self.uris.iter().any(|u| u == &seg.url)
+        !self.locations.iter().any(|(url, range)| *url == seg.url && *range == seg.byte_range)
     }
 
     fn mark(&mut self, seg: &Segment) {
-        if seg.seq > 0 {
-            self.last_seq = Some(self.last_seq.map_or(seg.seq, |prev| prev.max(seg.seq)));
+        if let Some(seq) = seg.seq {
+            self.last_seq = Some(seq);
+            return;
         }
-        if self.uris.len() >= MAX_SEEN_URIS {
-            self.uris.pop_front();
+        if self.locations.len() >= MAX_SEEN_URIS {
+            self.locations.pop_front();
         }
-        self.uris.push_back(seg.url.clone());
+        self.locations.push_back((seg.url.clone(), seg.byte_range));
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn stream_live_segments(
-    client: reqwest::Client,
-    headers: Vec<(String, String)>,
+    client: crate::outbound::MediaClient,
+    headers: super::headers::Headers,
     media_url: Url,
     initial: MediaPlaylist,
     queue: Arc<Mutex<LiveQueue>>,
@@ -245,10 +243,10 @@ async fn stream_live_segments(
     mut stop_rx: watch::Receiver<()>,
 ) {
     let mut keys: HashMap<String, [u8; 16]> = HashMap::new();
-    let mut seen = SeenSegments::new();
+    let mut seen = SeenSegments::default();
     let mut audio_pid: Option<u16> = None;
     let mut sent_audio = false;
-    let mut sent_init_url: Option<String> = None;
+    let mut sent_init: Option<Location> = None;
     let mut last_discontinuity = initial.discontinuity_seq;
     let mut stalled_polls = 0usize;
     let mut current_playlist = Some(initial);
@@ -266,7 +264,7 @@ async fn stream_live_segments(
                     res = fetch_text(&client, media_url.as_str(), &headers) => res,
                 };
                 match text {
-                    Ok(body) => match parse_media_playlist(&media_url, &body) {
+                    Ok((base, body)) => match parse_media_playlist(&base, &body) {
                         Ok(pl) => pl,
                         Err(err) => {
                             finish_with_error(&queue, &data_notify, err);
@@ -289,30 +287,40 @@ async fn stream_live_segments(
         };
 
         let mut pending: Vec<Segment> = Vec::new();
-        let initial_pass = seen.last_seq.is_none() && seen.uris.is_empty();
-        if initial_pass && !playlist.ended && playlist.segments.len() > LIVE_INITIAL_SEGMENTS {
-            let skip = playlist.segments.len() - LIVE_INITIAL_SEGMENTS;
-            for seg in &playlist.segments[..skip] {
-                seen.mark(seg);
-            }
-        }
+        let initial_pass = seen.last_seq.is_none() && seen.locations.is_empty();
+        let mut skip = if initial_pass && !playlist.ended {
+            playlist
+                .segments
+                .iter()
+                .filter(|s| !s.is_init)
+                .count()
+                .saturating_sub(LIVE_INITIAL_SEGMENTS)
+        } else {
+            0
+        };
 
         if playlist.discontinuity_seq != last_discontinuity {
             last_discontinuity = playlist.discontinuity_seq;
             audio_pid = None;
-            sent_init_url = None;
+            sent_init = None;
         }
 
-        if let Some(init) = &playlist.init_segment
-            && sent_init_url.as_deref() != Some(init.url.as_str())
-        {
-            sent_init_url = Some(init.url.clone());
-            pending.push(init.clone());
-        }
-
-        for seg in &playlist.segments {
-            if seen.is_new(seg) {
-                pending.push(seg.clone());
+        let mut active_init = None;
+        for seg in playlist.segments {
+            if seg.is_init {
+                active_init = Some(seg);
+            } else if skip > 0 {
+                seen.mark(&seg);
+                skip -= 1;
+            } else if seen.is_new(&seg) {
+                if let Some(init) = active_init.take() {
+                    let location = (init.url.clone(), init.byte_range);
+                    if sent_init.as_ref() != Some(&location) {
+                        sent_init = Some(location);
+                        pending.push(init);
+                    }
+                }
+                pending.push(seg);
             }
         }
 
@@ -346,7 +354,7 @@ async fn stream_live_segments(
             {
                 let key_res = tokio::select! {
                     _ = stop_rx.changed() => return,
-                    res = fetch_bytes_status(&client, &seg_key.uri, &headers, None) => res,
+                    res = super::playlist::fetch_key(&client, &seg_key.uri, &headers) => res,
                 };
                 match key_res {
                     Ok(raw) => {
@@ -432,24 +440,40 @@ async fn push_bounded(
     stop_rx: &mut watch::Receiver<()>,
     chunk: Vec<u8>,
 ) -> bool {
+    if chunk.len() <= MAX_LIVE_BUFFER_BYTES {
+        return push_part(queue, data_notify, space_notify, stop_rx, chunk.into_boxed_slice())
+            .await;
+    }
+    for part in chunk.chunks(MAX_LIVE_BUFFER_BYTES) {
+        if !push_part(queue, data_notify, space_notify, stop_rx, part.into()).await {
+            return false;
+        }
+    }
+    true
+}
+
+async fn push_part(
+    queue: &Mutex<LiveQueue>,
+    data_notify: &Notify,
+    space_notify: &Notify,
+    stop_rx: &mut watch::Receiver<()>,
+    part: Box<[u8]>,
+) -> bool {
     loop {
-        let should_wait = {
+        {
             let Ok(mut guard) = queue.lock() else {
                 return false;
             };
-            if guard.buffered_bytes < MAX_LIVE_BUFFER_BYTES {
-                guard.buffered_bytes += chunk.len();
-                guard.chunks.push_back((chunk, 0));
+            if part.len() <= MAX_LIVE_BUFFER_BYTES - guard.buffered_bytes {
+                guard.buffered_bytes += part.len();
+                guard.chunks.push_back((part, 0));
                 data_notify.notify_waiters();
                 return true;
             }
-            true
-        };
-        if should_wait {
-            tokio::select! {
-                _ = stop_rx.changed() => return false,
-                _ = space_notify.notified() => {}
-            }
+        }
+        tokio::select! {
+            _ = stop_rx.changed() => return false,
+            _ = space_notify.notified() => {}
         }
     }
 }
@@ -474,3 +498,6 @@ fn finish_with_error(queue: &Arc<Mutex<LiveQueue>>, notify: &Arc<Notify>, err: i
         notify.notify_waiters();
     }
 }
+
+#[cfg(test)]
+mod tests;

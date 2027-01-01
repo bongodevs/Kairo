@@ -13,15 +13,16 @@ use tokio::sync::watch;
 
 use super::model::{self, DEFAULT_ACTION_TRACK_ID, NicoOptions, SOURCE, USER_AGENT, watch_url};
 use super::router;
-use crate::common::{encode_uri_component, load_error, no_redirect_client};
+use crate::common::{encode_uri_component, load_error};
 use crate::config::SourcesConfig;
+use crate::hls::{Cookie, VodHlsInput};
 use crate::source::{AudioSource, LoadOutcome, SourceContext};
 
 pub struct NicoSource {
-    client: reqwest::Client,
-    no_redirect: reqwest::Client,
+    client: crate::outbound::MediaClient,
+    no_redirect: crate::outbound::MediaClient,
     opts: NicoOptions,
-    cookie: tokio::sync::Mutex<Option<String>>,
+    cookie: tokio::sync::Mutex<Option<Vec<Cookie>>>,
     action_track_id: Mutex<String>,
 }
 
@@ -30,7 +31,7 @@ pub(crate) fn build(cfg: &SourcesConfig, ctx: &SourceContext) -> Option<NicoSour
     tracing::info!("nico source ready");
     Some(NicoSource {
         client: ctx.http().clone(),
-        no_redirect: no_redirect_client(ctx.timeout(), ctx.http()),
+        no_redirect: ctx.no_redirect.clone(),
         opts,
         cookie: tokio::sync::Mutex::new(None),
         action_track_id: Mutex::new(String::from(DEFAULT_ACTION_TRACK_ID)),
@@ -50,7 +51,7 @@ impl NicoSource {
         }
     }
 
-    async fn session_cookie(&self) -> Result<Option<String>, String> {
+    async fn session_cookie(&self) -> Result<Option<Vec<Cookie>>, String> {
         let mut guard = self.cookie.lock().await;
         if let Some(cached) = guard.as_ref() {
             return Ok(Some(cached.clone()));
@@ -85,7 +86,7 @@ impl NicoSource {
         {
             return Err(String::from("NicoNico login credentials rejected"));
         }
-        let cookies = collect_cookies(res.headers().get_all(SET_COOKIE));
+        let cookies = collect_cookies(res.url(), res.headers().get_all(SET_COOKIE));
         if cookies.is_empty() {
             return Err(String::from("NicoNico login did not return a session cookie"));
         }
@@ -107,7 +108,10 @@ impl NicoSource {
         if !res.status().is_success() {
             return Err(format!("NicoNico metadata returned HTTP {}", res.status()));
         }
-        res.text().await.map(Some).map_err(|e| format!("NicoNico XML read failed: {e}"))
+        res.text()
+            .await
+            .map(Some)
+            .map_err(|e| format!("NicoNico XML read failed: {}", e.without_url()))
     }
 
     async fn fetch_watch_data(&self, id: &str) -> Result<Option<Value>, String> {
@@ -116,8 +120,8 @@ impl NicoSource {
         let api_url = format!(
             "https://www.nicovideo.jp/api/watch/v3_guest/{id}?_frontendId=6&_frontendVersion=0&actionTrackId={track_id}&i18nLanguage=en-us"
         );
-        let mut req = self.client.get(&api_url).header("User-Agent", USER_AGENT);
-        if let Some(ref c) = cookie {
+        let mut req = self.no_redirect.get(&api_url).header("User-Agent", USER_AGENT);
+        if let Some(c) = cookie_header(cookie.as_deref(), &api_url) {
             req = req.header("Cookie", c);
         }
         if let Ok(res) = req.send().await
@@ -129,8 +133,8 @@ impl NicoSource {
             return Ok(Some(data.clone()));
         }
 
-        let mut page_req = self.client.get(watch_url(id)).header("User-Agent", USER_AGENT);
-        if let Some(ref c) = cookie {
+        let mut page_req = self.no_redirect.get(watch_url(id)).header("User-Agent", USER_AGENT);
+        if let Some(c) = cookie_header(cookie.as_deref(), &watch_url(id)) {
             page_req = page_req.header("Cookie", c);
         }
         let res = page_req.send().await.map_err(|e| format!("NicoNico watch page failed: {e}"))?;
@@ -140,7 +144,10 @@ impl NicoSource {
         if !res.status().is_success() {
             return Err(format!("NicoNico watch page returned HTTP {}", res.status()));
         }
-        let html = res.text().await.map_err(|e| format!("NicoNico watch HTML failed: {e}"))?;
+        let html = res
+            .text()
+            .await
+            .map_err(|e| format!("NicoNico watch HTML failed: {}", e.without_url()))?;
         let data = model::extract_watch_data(&html);
         if let Some(ref d) = data {
             self.update_track_id(d);
@@ -162,7 +169,7 @@ impl NicoSource {
             "https://nvapi.nicovideo.jp/v1/watch/{id}/access-rights/hls?actionTrackId={track_id}"
         );
         let mut req = self
-            .client
+            .no_redirect
             .post(&url)
             .header("User-Agent", USER_AGENT)
             .header("Origin", "https://www.nicovideo.jp")
@@ -174,7 +181,7 @@ impl NicoSource {
             .json(&json!({ "outputs": selection.outputs }));
 
         let session_cookie = self.session_cookie().await?;
-        if let Some(ref c) = session_cookie {
+        if let Some(c) = cookie_header(session_cookie.as_deref(), &url) {
             req = req.header("Cookie", c);
         }
         let res =
@@ -183,18 +190,13 @@ impl NicoSource {
             return Err(format!("NicoNico HLS rights returned HTTP {}", res.status()));
         }
 
-        let mut cookie_parts = Vec::new();
-        if let Some(c) = session_cookie {
-            cookie_parts.push(c);
-        }
-        let domand_cookies = collect_cookies(res.headers().get_all(SET_COOKIE));
-        if !domand_cookies.is_empty() {
-            cookie_parts.push(domand_cookies);
-        }
-        let merged_cookie = cookie_parts.join("; ");
+        let mut cookies = session_cookie.unwrap_or_default();
+        cookies.extend(collect_cookies(res.url(), res.headers().get_all(SET_COOKIE)));
 
-        let body: Value =
-            res.json().await.map_err(|e| format!("invalid NicoNico HLS rights JSON: {e}"))?;
+        let body: Value = res
+            .json()
+            .await
+            .map_err(|e| format!("invalid NicoNico HLS rights JSON: {}", e.without_url()))?;
         let master_url = body
             .pointer("/data/contentUrl")
             .and_then(Value::as_str)
@@ -202,28 +204,16 @@ impl NicoSource {
             .ok_or_else(|| String::from("NicoNico HLS response missing contentUrl"))?
             .to_owned();
 
-        let mut headers = vec![
+        let headers = vec![
             (String::from("User-Agent"), String::from(USER_AGENT)),
             (String::from("Referer"), String::from("https://www.nicovideo.jp/")),
             (String::from("Origin"), String::from("https://www.nicovideo.jp")),
         ];
-        if !merged_cookie.is_empty() {
-            headers.push((String::from("Cookie"), merged_cookie));
-        }
-
-        let mut playlist_req = self.client.get(&master_url);
-        for (k, v) in &headers {
-            playlist_req = playlist_req.header(k.as_str(), v.as_str());
-        }
-        let target_url = match playlist_req.send().await {
-            Ok(m3u8_res) if m3u8_res.status().is_success() => {
-                let text = m3u8_res.text().await.unwrap_or_default();
-                model::extract_hls_audio_url(&text, &master_url).unwrap_or(master_url)
-            }
-            _ => master_url,
-        };
-
-        Ok(Some(ctx.vod_hls_input_with_headers(&target_url, headers)))
+        Ok(Some(
+            VodHlsInput::new(ctx.no_redirect.for_hls(), master_url, headers)
+                .with_cookies(cookies)
+                .into(),
+        ))
     }
 
     async fn open_dmc(&self, data: &Value, ctx: &SourceContext) -> Result<Option<Input>, String> {
@@ -246,8 +236,10 @@ impl NicoSource {
         if res.status().as_u16() != 201 && !res.status().is_success() {
             return Err(format!("NicoNico DMC session returned HTTP {}", res.status()));
         }
-        let info: Value =
-            res.json().await.map_err(|e| format!("invalid NicoNico DMC JSON: {e}"))?;
+        let info: Value = res
+            .json()
+            .await
+            .map_err(|e| format!("invalid NicoNico DMC JSON: {}", e.without_url()))?;
         let data_node =
             info.get("data").ok_or_else(|| String::from("NicoNico DMC response missing data"))?;
         let session = data_node
@@ -334,22 +326,20 @@ impl AudioSource for NicoSource {
     }
 }
 
+fn cookie_header(cookies: Option<&[Cookie]>, target: &str) -> Option<String> {
+    Cookie::header(cookies?, &reqwest::Url::parse(target).ok()?)
+}
+
 fn collect_cookies<'a>(
+    source: &reqwest::Url,
     headers: impl IntoIterator<Item = &'a reqwest::header::HeaderValue>,
-) -> String {
-    headers
-        .into_iter()
-        .filter_map(|v| v.to_str().ok())
-        .filter_map(|raw| raw.split(';').next())
-        .map(str::trim)
-        .filter(|pair| !pair.is_empty())
-        .collect::<Vec<_>>()
-        .join("; ")
+) -> Vec<Cookie> {
+    headers.into_iter().filter_map(|v| Cookie::parse(source, v.to_str().ok()?)).collect()
 }
 
 struct HeartbeatingInput {
     inner: HttpRequest,
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
     heartbeat_url: String,
     interval: Duration,
     initial_payload: Value,
@@ -459,4 +449,69 @@ impl MediaSource for HeartbeatingMediaSource {
     fn byte_len(&self) -> Option<u64> {
         self.inner.byte_len()
     }
+}
+
+#[cfg(test)]
+#[test]
+fn redaction_respects_nico_cookie_scope() {
+    use reqwest::header::HeaderValue;
+    let headers = [
+        HeaderValue::from_static("local=fake; Path=/login; Secure"),
+        HeaderValue::from_static("shared=fake; Domain=.nicovideo.jp; Path=/api; Secure"),
+    ];
+    let origin = reqwest::Url::parse("https://account.nicovideo.jp/login/redirector").unwrap();
+    let cookies = collect_cookies(&origin, &headers);
+    assert_eq!(
+        cookie_header(Some(&cookies), "https://www.nicovideo.jp/api/watch").as_deref(),
+        Some("shared=fake")
+    );
+    for target in [
+        "https://www.nicovideo.jp/apix",
+        "https://other.example/api",
+        "http://www.nicovideo.jp/api",
+    ] {
+        assert!(cookie_header(Some(&cookies), target).is_none());
+    }
+
+    // Subdomain cookie (e.g. Domain=.domand.nicovideo.jp) and bare nicovideo.jp source.
+    let sub_origin =
+        reqwest::Url::parse("https://delivery.domand.nicovideo.jp/hls/master").unwrap();
+    let sub_cookies = collect_cookies(
+        &sub_origin,
+        &[
+            HeaderValue::from_static("domand=ok; Domain=.domand.nicovideo.jp; Path=/hls; Secure"),
+            HeaderValue::from_static("bad1=x; Domain=.other.example; Path=/; Secure"),
+            HeaderValue::from_static("bad2=x; Domain=.jp; Path=/; Secure"),
+            HeaderValue::from_static("bad3=x; Domain=.evil.domand.nicovideo.jp; Path=/; Secure"),
+            HeaderValue::from_static("bad4=x; Domain=.other.nicovideo.jp; Path=/; Secure"),
+        ],
+    );
+    assert_eq!(
+        cookie_header(Some(&sub_cookies), "https://delivery.domand.nicovideo.jp/hls/seg")
+            .as_deref(),
+        Some("domand=ok")
+    );
+    assert_eq!(
+        cookie_header(Some(&sub_cookies), "https://a.domand.nicovideo.jp/hls/seg").as_deref(),
+        Some("domand=ok")
+    );
+    for target in [
+        "https://www.nicovideo.jp/hls/seg",
+        "https://evilnicovideo.jp/hls/seg",
+        "https://domand.nicovideo.jp.evil.example/hls/seg",
+    ] {
+        assert!(cookie_header(Some(&sub_cookies), target).is_none(), "leaked to {target}");
+    }
+
+    // Bare nicovideo.jp source setting Domain=.nicovideo.jp.
+    let bare_origin = reqwest::Url::parse("https://nicovideo.jp/login").unwrap();
+    let bare_cookies = collect_cookies(
+        &bare_origin,
+        &[HeaderValue::from_static("apex=ok; Domain=.nicovideo.jp; Path=/; Secure")],
+    );
+    assert_eq!(
+        cookie_header(Some(&bare_cookies), "https://WWW.NICOVIDEO.JP/watch/sm1").as_deref(),
+        Some("apex=ok")
+    );
+    assert!(cookie_header(Some(&bare_cookies), "https://notnicovideo.jp/watch/sm1").is_none());
 }

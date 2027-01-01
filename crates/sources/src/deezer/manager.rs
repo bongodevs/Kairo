@@ -13,8 +13,7 @@ use super::model::{self, SOURCE};
 use super::router::{self, RecSeed, RouteKind};
 use super::stream::DeezerInput;
 use crate::common::{
-    clean_opt, encode_uri_component, id_str, load_error, no_redirect_client, now_ms, parse_tracks,
-    playlist_with_meta,
+    clean_opt, encode_uri_component, id_str, load_error, now_ms, parse_tracks, playlist_with_meta,
 };
 use crate::config::SourcesConfig;
 use crate::keys_api::{KeyLease, KeysApiClient};
@@ -59,8 +58,8 @@ struct CachedSession {
 }
 
 pub struct DeezerSource {
-    client: reqwest::Client,
-    no_redirect: reqwest::Client,
+    client: crate::outbound::MediaClient,
+    no_redirect: crate::outbound::MediaClient,
     master_key: Option<Vec<u8>>,
     keys_api: Option<KeysApiClient>,
     arls: Vec<String>,
@@ -97,7 +96,7 @@ pub(crate) fn build(cfg: &SourcesConfig, ctx: &SourceContext) -> Option<DeezerSo
     } else {
         opts.formats
     };
-    let no_redirect = no_redirect_client(ctx.timeout(), ctx.http());
+    let no_redirect = ctx.no_redirect.clone();
 
     tracing::info!(
         arls = arls.len(),
@@ -148,7 +147,8 @@ impl DeezerSource {
         if !res.status().is_success() {
             return Err(format!("Deezer API returned HTTP {}", res.status()));
         }
-        let val: Value = res.json().await.map_err(|e| format!("invalid Deezer JSON: {e}"))?;
+        let val: Value =
+            res.json().await.map_err(|e| format!("invalid Deezer JSON: {}", e.without_url()))?;
         if val.get("error").is_some_and(|e| !e.is_null()) {
             return Ok(None);
         }
@@ -186,8 +186,10 @@ impl DeezerSource {
                 uniq = v.to_owned();
             }
         }
-        let json: Value =
-            res.json().await.map_err(|e| format!("invalid Deezer session JSON: {e}"))?;
+        let json: Value = res
+            .json()
+            .await
+            .map_err(|e| format!("invalid Deezer session JSON: {}", e.without_url()))?;
         let api_token =
             json.pointer("/results/checkForm").and_then(Value::as_str).unwrap_or("").to_owned();
         if api_token.is_empty() {
@@ -283,8 +285,10 @@ impl DeezerSource {
         if !res.status().is_success() {
             return Err(format!("Deezer lyrics returned HTTP {}", res.status()));
         }
-        let val: Value =
-            res.json().await.map_err(|e| format!("invalid Deezer lyrics JSON: {e}"))?;
+        let val: Value = res
+            .json()
+            .await
+            .map_err(|e| format!("invalid Deezer lyrics JSON: {}", e.without_url()))?;
         if val.get("error").is_some_and(|e| {
             e.as_array().is_some_and(|a| !a.is_empty())
                 || e.as_object().is_some_and(|o| !o.is_empty())
@@ -459,7 +463,10 @@ impl DeezerSource {
             .send()
             .await
             .map_err(|e| format!("Deezer recommendations failed: {e}"))?;
-        let json: Value = res.json().await.map_err(|e| format!("invalid Deezer rec JSON: {e}"))?;
+        let json: Value = res
+            .json()
+            .await
+            .map_err(|e| format!("invalid Deezer rec JSON: {}", e.without_url()))?;
         let tracks: Vec<Track> = json
             .pointer("/results/data")
             .and_then(Value::as_array)
@@ -541,7 +548,7 @@ impl DeezerSource {
             .map_err(|e| format!("Deezer auth request failed: {e}"))?
             .json()
             .await
-            .map_err(|e| format!("invalid Deezer auth JSON: {e}"))?;
+            .map_err(|e| format!("invalid Deezer auth JSON: {}", e.without_url()))?;
 
         let api_token = user_json
             .pointer("/results/checkForm")
@@ -567,7 +574,7 @@ impl DeezerSource {
             .map_err(|e| format!("Deezer song.getData failed: {e}"))?
             .json()
             .await
-            .map_err(|e| format!("invalid Deezer song JSON: {e}"))?;
+            .map_err(|e| format!("invalid Deezer song JSON: {}", e.without_url()))?;
 
         let mut results = song_json.get("results").ok_or("Deezer missing song results")?;
         let empty_rights = results
@@ -607,7 +614,7 @@ impl DeezerSource {
             .map_err(|e| format!("Deezer media/get_url failed: {e}"))?
             .json()
             .await
-            .map_err(|e| format!("invalid Deezer media JSON: {e}"))?;
+            .map_err(|e| format!("invalid Deezer media JSON: {}", e.without_url()))?;
 
         let media = media_json
             .pointer("/data/0/media/0")

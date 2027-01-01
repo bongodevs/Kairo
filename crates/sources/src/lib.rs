@@ -16,6 +16,7 @@ pub mod jiosaavn;
 pub mod lyrics;
 pub mod mixcloud;
 pub mod nico;
+pub mod outbound;
 pub mod pandora;
 pub mod qobuz;
 pub mod reddit;
@@ -73,8 +74,24 @@ impl SourceRegistry {
         lyrics_config: &LyricsConfig,
         timeout: Duration,
     ) -> Result<Self, SourceConfigError> {
+        Self::with_media(
+            enabled,
+            sources_config,
+            lyrics_config,
+            timeout,
+            &outbound::MediaConfig::default(),
+        )
+    }
+
+    pub fn with_media(
+        enabled: &AudioSourcesConfig,
+        sources_config: &SourcesConfig,
+        lyrics_config: &LyricsConfig,
+        timeout: Duration,
+        media: &outbound::MediaConfig,
+    ) -> Result<Self, SourceConfigError> {
         let mut registry = Self {
-            ctx: SourceContext::new(timeout),
+            ctx: SourceContext::new(timeout, media)?,
             mirrors: sources_config.mirrors.clone(),
             sources: Vec::new(),
             by_name: HashMap::new(),
