@@ -552,8 +552,7 @@ async fn redaction_scopes_hls_headers_to_the_initial_origin() {
     let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let a = format!("http://{}", first.local_addr().unwrap());
     let b = format!("http://{}", second.local_addr().unwrap());
-    let config=serde_json::from_value(serde_json::json!({"approvedOrigins":[{"origin":a,"addresses":["127.0.0.1"]},{"origin":b,"addresses":["127.0.0.1"]}]})).unwrap();
-    let ctx = crate::SourceContext::new(std::time::Duration::from_secs(3), &config).unwrap();
+    let client = crate::outbound::MediaClient::fixture_origins(&[&a, &b]);
     let master = tokio::spawn(serve(
         first,
         format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n{b}/media.m3u8\n"),
@@ -563,7 +562,7 @@ async fn redaction_scopes_hls_headers_to_the_initial_origin() {
         ("Authorization".into(), "Bearer fake-auth-marker".into()),
         ("Cookie".into(), "session=fake-cookie-marker".into()),
     ];
-    resolve_media_playlist(&ctx.no_redirect, &a, &super::headers::Headers::new(&a, headers), false)
+    resolve_media_playlist(&client, &a, &super::headers::Headers::new(&a, headers), false)
         .await
         .unwrap();
     assert_eq!(master.await.unwrap(), (true, true));

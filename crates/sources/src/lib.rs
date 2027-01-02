@@ -70,7 +70,7 @@ pub struct SourceRegistry {
 }
 
 impl SourceRegistry {
-    fn context(&self, source: &str) -> &SourceContext {
+    pub fn context(&self, source: &str) -> &SourceContext {
         self.proxies.get(source).unwrap_or(&self.ctx)
     }
 

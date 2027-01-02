@@ -75,7 +75,7 @@ pub(crate) fn build(
 
     tracing::info!(resolver = %resolver_base.origin().ascii_serialization(), "youtube source ready");
     Ok(Some(YoutubeSource {
-        transport: ctx.resolver(DEFAULT_RESOLVER_URL, &resolver_base)?,
+        transport: ctx.resolver(&resolver_base)?,
         resolver_base,
         api_token,
         request_timeout,
@@ -329,4 +329,32 @@ fn parse_yt_suggestions(jsonp: &str) -> Option<Vec<String>> {
         .filter(|s| !s.is_empty())
         .collect();
     (!out.is_empty()).then_some(out)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn custom_private_resolver_is_scoped_to_youtube() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    let ctx = SourceContext::new(Duration::from_secs(3), &Default::default()).unwrap();
+    assert!(ctx.http().get(&url).send().await.is_err());
+    let mut cfg = SourcesConfig::default();
+    cfg.extra.insert("youtube".into(), serde_json::json!({"resolverUrl": url}));
+    let source = build(&cfg, &ctx).unwrap().unwrap();
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = BufReader::new(socket);
+        let mut line = String::new();
+        while socket.read_line(&mut line).await.unwrap() > 0 && line != "\r\n" {
+            line.clear();
+        }
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"loadType\":\"empty\"}")
+            .await
+            .unwrap();
+    });
+    assert!(matches!(source.resolve("ytsearch:test").await, LoadOutcome::Empty));
+    server.await.unwrap();
 }

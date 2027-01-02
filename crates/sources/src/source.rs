@@ -43,36 +43,15 @@ impl SourceContext {
         config: &crate::outbound::MediaConfig,
         proxy: Option<reqwest::Url>,
     ) -> Result<Self, crate::SourceConfigError> {
-        crate::outbound::context(timeout, config, proxy.as_ref()).map(
-            |(http, no_redirect, sb_http)| Self {
-                proxy,
-                config: config.clone(),
-                http,
-                no_redirect,
-                sb_http,
-                timeout,
-            },
-        )
+        let (http, no_redirect, sb_http) =
+            crate::outbound::context(timeout, config, proxy.as_ref(), None)?;
+        Ok(Self { proxy, config: config.clone(), http, no_redirect, sb_http, timeout })
     }
-    pub(crate) fn resolver(
-        &self,
-        default: &str,
-        base: &reqwest::Url,
-    ) -> Result<Self, crate::SourceConfigError> {
-        if !base.as_str().starts_with(&format!("{default}/")) {
-            return Ok(self.clone());
-        }
-        let mut config = self.config.clone();
-        config
-            .approved_origins
-            .retain(|o| reqwest::Url::parse(&o.origin).is_ok_and(|u| u.origin() != base.origin()));
-        config.approved_origins.push(crate::outbound::MediaOrigin {
-            origin: default.to_owned(),
-            addresses: vec!["127.0.0.1".to_owned().try_into().map_err(|_| {
-                crate::SourceConfigError::new("youtube", "invalid loopback address")
-            })?],
-        });
-        Self::with_proxy(self.timeout, &config, self.proxy.clone())
+
+    pub(crate) fn resolver(&self, base: &reqwest::Url) -> Result<Self, crate::SourceConfigError> {
+        let (http, no_redirect, sb_http) =
+            crate::outbound::context(self.timeout, &self.config, self.proxy.as_ref(), Some(base))?;
+        Ok(Self { http, no_redirect, sb_http, ..self.clone() })
     }
 
     #[must_use]

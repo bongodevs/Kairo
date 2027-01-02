@@ -19,19 +19,11 @@ pub struct OutboundConfig {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct MediaConfig {
     pub max_redirects: usize,
-    pub approved_origins: Vec<MediaOrigin>,
 }
 impl Default for MediaConfig {
     fn default() -> Self {
-        Self { max_redirects: 5, approved_origins: Vec::new() }
+        Self { max_redirects: 5 }
     }
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MediaOrigin {
-    pub origin: String,
-    pub addresses: Vec<Prefix>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -110,31 +102,12 @@ pub(crate) fn blocked(reason: &'static str, hint: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, reason)
 }
 
-const MEDIA_HINT: &str = "For trusted private media add the exact origin and addresses under [[kairo.outbound.media.approvedOrigins]]";
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Policy {
     max: usize,
-    origins: Vec<(Url, Vec<Prefix>)>,
+    origins: Vec<Url>,
 }
-impl Policy {
-    fn new(config: &MediaConfig) -> Result<Self, &'static str> {
-        let mut origins = Vec::new();
-        for entry in &config.approved_origins {
-            let url = Url::parse(&entry.origin).map_err(|_| "invalid media origin")?;
-            if !valid_origin(&url)
-                || !matches!(url.scheme(), "http" | "https")
-                || entry.addresses.is_empty()
-                || origins
-                    .iter()
-                    .any(|(other, _): &(Url, Vec<Prefix>)| other.origin() == url.origin())
-            {
-                return Err("expected a distinct HTTP(S) origin with addresses");
-            }
-            origins.push((url, entry.addresses.clone()));
-        }
-        Ok(Self { max: config.max_redirects, origins })
-    }
-}
+
 pub(crate) fn valid_origin(url: &Url) -> bool {
     url.has_host()
         && url.path() == "/"
@@ -176,15 +149,10 @@ impl HttpEgressPolicy for Policy {
                 "Use a routable media server. This address cannot be exempted",
             ));
         }
-        if scope.is_some_and(|url| {
-            url.host_str() == Some(host)
-                && self.origins.iter().any(|(o, nets)| {
-                    o.origin() == url.origin() && nets.iter().any(|n| n.contains(ip))
-                })
-        }) {
+        if scope.is_some_and(|url| url.host_str() == Some(host)) {
             return Ok(());
         }
-        Err(blocked("non-public media address", MEDIA_HINT))
+        Err(blocked("non-public media address", "Use a public media URL"))
     }
 
     fn check_redirect(&self, scope: Option<&Url>, previous: &[Url], next: &Url) -> io::Result<()> {
@@ -197,7 +165,7 @@ impl HttpEgressPolicy for Policy {
         if scope.is_some_and(|s| s.host_str() == next.host_str() && s.origin() != next.origin()) {
             return Err(blocked(
                 "redirect changes scoped media origin",
-                "Request the new origin directly and configure approvedOrigins for private media",
+                "Use the final resolver URL directly",
             ));
         }
         self.check_url(scope, next)
@@ -208,14 +176,17 @@ pub(crate) fn context(
     timeout: std::time::Duration,
     config: &MediaConfig,
     proxy: Option<&Url>,
+    resolver: Option<&Url>,
 ) -> Result<(MediaClient, MediaClient, songbird::input::HttpClient), crate::SourceConfigError> {
     use crate::SourceConfigError;
     use std::sync::Arc;
     let _ = rustls_rustcrypto::provider().install_default();
-    let policy =
-        Arc::new(Policy::new(config).map_err(|reason| SourceConfigError::new("outbound", reason))?);
+    let policy = Arc::new(Policy {
+        max: config.max_redirects,
+        origins: resolver.into_iter().cloned().collect(),
+    });
     let build_error = || SourceConfigError::new("outbound", "could not build media transport");
-    let origins = policy.origins.iter().map(|(u, _)| u.clone()).collect();
+    let origins = policy.origins.clone();
     let playback =
         songbird::input::HttpClient::with_policy_and_proxy(timeout, policy.clone(), origins, proxy)
             .map_err(|_| build_error())?;
@@ -231,19 +202,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exceptions_require_both_origin_and_address() {
-        let cfg:MediaConfig=serde_json::from_value(serde_json::json!({"approvedOrigins":[{"origin":"https://music.example:9090","addresses":["10.2.0.0/16"]}]})).unwrap();
-        let policy = Policy::new(&cfg).unwrap();
-        let scope = &policy.origins[0].0;
+    fn private_access_stays_on_the_resolver_origin() {
+        let policy = Policy { max: 5, origins: Vec::new() };
+        let scope = &Url::parse("https://music.example:9090").unwrap();
         let ip = "10.2.1.3".parse().unwrap();
         policy.check_address(Some(scope), "music.example", ip).unwrap();
         assert!(policy.check_address(None, "music.example", ip).is_err());
         assert!(policy.check_address(Some(scope), "other.example", ip).is_err());
         for addr in [
-            "10.3.0.1",
-            "::ffff:127.0.0.1",
+            "100.100.100.200",
             "fe80::1",
-            "fd00::1",
+            "fd00:ec2::254",
             "192.0.2.4",
             "169.254.169.254",
             "::",

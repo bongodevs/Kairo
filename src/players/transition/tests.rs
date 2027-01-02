@@ -45,16 +45,13 @@ fn make_track(id: &str) -> Track {
     .build()
 }
 
-async fn test_player(
-    media: &kairo_sources::outbound::MediaConfig,
-) -> (Arc<GuildPlayer>, mpsc::Receiver<String>) {
+async fn test_player(sources: &SourcesConfig) -> (Arc<GuildPlayer>, mpsc::Receiver<String>) {
     player_with_sources(
-        SourceRegistry::with_media(
+        SourceRegistry::new(
             &AudioSourcesConfig::default(),
-            &SourcesConfig::default(),
+            sources,
             &LyricsConfig::default(),
             Duration::from_secs(5),
-            media,
         )
         .unwrap(),
     )
@@ -86,13 +83,13 @@ fn player_with_sources(sources: SourceRegistry) -> (Arc<GuildPlayer>, mpsc::Rece
 }
 
 async fn player_with_track() -> (Arc<GuildPlayer>, mpsc::Receiver<String>, ActiveTrack) {
-    player_with_media(&Default::default()).await
+    player_with_config(&Default::default()).await
 }
 
-async fn player_with_media(
-    media: &kairo_sources::outbound::MediaConfig,
+async fn player_with_config(
+    sources: &SourcesConfig,
 ) -> (Arc<GuildPlayer>, mpsc::Receiver<String>, ActiveTrack) {
-    let (player, rx) = test_player(media).await;
+    let (player, rx) = test_player(sources).await;
     let handle =
         player.with_driver(|driver| driver.play_only(SbTrack::from(Input::from(Vec::<u8>::new()))));
     let active = ActiveTrack {
@@ -147,12 +144,11 @@ async fn signal_overlap(player: &Arc<GuildPlayer>) {
 async fn queued_track_is_prepared_before_the_fade_window() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let mut media = kairo_sources::outbound::MediaConfig::default();
-    media.approved_origins.push(kairo_sources::outbound::MediaOrigin {
-        origin: format!("http://{addr}"),
-        addresses: vec![addr.ip().to_string().try_into().unwrap()],
-    });
-    let (player, mut rx, first) = player_with_media(&media).await;
+    let mut sources = SourcesConfig::default();
+    sources
+        .extra
+        .insert("http".into(), serde_json::json!({"proxy": {"url": format!("http://{addr}")}}));
+    let (player, mut rx, first) = player_with_config(&sources).await;
     player.set_crossfade(Some(Some(CrossfadeOptions {
         duration_ms: 5_000,
         manual_duration_ms: 300,
@@ -160,7 +156,7 @@ async fn queued_track_is_prepared_before_the_fade_window() {
         gapless: true,
     })));
 
-    let uri = format!("http://{}/next.wav", listener.local_addr().unwrap());
+    let uri = String::from("http://media.test/next.wav");
     let mut next = make_track("second");
     let mut info = next.info().unwrap().clone();
     info.uri = Some(uri);
@@ -190,7 +186,7 @@ async fn queued_track_is_prepared_before_the_fade_window() {
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
 
     // Reproduce the old cold transition using the same source and player settings.
-    let (cold, _, _) = player_with_media(&media).await;
+    let (cold, _, _) = player_with_config(&sources).await;
     cold.set_crossfade(Some(player.effective_crossfade_options()));
     *locked(&cold.next_track) = Some(next.make_clone());
     let cold_started = Instant::now();

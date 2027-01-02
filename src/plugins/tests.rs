@@ -191,23 +191,25 @@ fn cached_release_must_match_lock() {
     assert!(install::stage(&dir.0, &candidates[0]).err().unwrap().to_string().contains("checksum"));
 }
 
+fn catalog_proxy(cfg: &mut Config, listener: &tokio::net::TcpListener) {
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    cfg.sources.extra.insert("catalog".into(), serde_json::json!({"proxy": {"url": url}}));
+}
+
 #[tokio::test]
 async fn http_requires_permission_and_has_its_own_deadline() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let cfg: Config = toml::from_str(&format!(
-        "[[kairo.outbound.media.approvedOrigins]]\norigin='{url}'\naddresses=['127.0.0.1']"
-    ))
-    .unwrap();
+    let mut cfg = Config::default();
+    catalog_proxy(&mut cfg, &listener);
     let mut host = Host { client: None, timeout: Duration::from_millis(30) };
     let request = || HttpRequest {
-        url: url.clone(),
+        url: "http://media.test/timeout".into(),
         method: "GET".into(),
         headers: Default::default(),
         body: None,
     };
     assert_eq!(host.send(request()).await.err().unwrap(), "HTTP capability denied");
-    host.client = Some(registry(&cfg).media_client().clone());
+    host.client = Some(registry(&cfg).context("catalog").http().clone());
     assert_eq!(host.send(request()).await.err().unwrap(), "HTTP timeout");
 }
 
@@ -245,13 +247,9 @@ async fn frozen_abi_3_0_load_open_and_shutdown() {
     let digest = || Sha256::digest(fs::read(&plugin).unwrap());
     let before = digest();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let mut cfg = dir.config(&format!("url='{origin}/sample.wav'"));
+    let mut cfg = dir.config("url='http://media.test/sample.wav'");
     cfg.plugin[0].path = Some(plugin.clone());
-    cfg.kairo.outbound.media.approved_origins.push(kairo_sources::outbound::MediaOrigin {
-        origin,
-        addresses: vec!["127.0.0.1".to_owned().try_into().unwrap()],
-    });
+    catalog_proxy(&mut cfg, &listener);
     let input = open_catalog(&cfg, "catalog:full", false).await.unwrap();
     verify_audio_request(listener, input).await;
     assert_eq!(before, digest());
