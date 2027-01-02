@@ -11,7 +11,10 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use kairo_core::track::codec::TrackCodecs;
 use kairo_plugin_api::{Manifest, Source, host::Library};
-use kairo_sources::SourceRegistry;
+use kairo_sources::{
+    SourceRegistry,
+    migrated::{self, JIOSAAVN},
+};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -72,16 +75,22 @@ impl Plugins {
         let settings = serde_json::to_value(&entry.config)?;
         let mut lib = Library::load(&staged.path, &settings)?;
         validate(entry, &lib.manifest, sources, claims)?;
+        if entry.replacements().any(|name| name == JIOSAAVN) {
+            tracing::warn!("JioSaavn is now plugin-only. Remove source:jiosaavn from replaces.");
+        }
         let version = lib.manifest.version.clone();
         let registrations = std::mem::take(&mut lib.manifest.sources);
         let host = Host {
-            client: entry.grants("http").then(|| sources.media_client().clone()),
+            client: entry.grants("http").then(|| match registrations.as_slice() {
+                [source] if source.name == JIOSAAVN => sources.jiosaavn_client().clone(),
+                _ => sources.media_client().clone(),
+            }),
             timeout: Duration::from_millis(config.plugins.http_timeout_ms),
         };
         let runtime = Arc::new(Runtime::new(lib.init(host)?));
         for source in registrations {
             let original = sources.active_builtin(&source.name);
-            if original.is_none() {
+            if original.is_none() && source.name != JIOSAAVN {
                 codecs.register(PluginCodec::new(&source.name))?;
             }
             sources.register(Box::new(Adapter {
@@ -139,20 +148,44 @@ pub(super) fn validate(
     ensure!(!manifest.sources.is_empty() && entry.grants("sources"), "source capability required");
     ensure!(manifest.requires.iter().all(|c| entry.grants(c)), "required capability denied");
     for target in entry.replacements() {
-        ensure!(registry.active_builtin(target).is_some(), "inactive replacement target {target}");
+        ensure!(
+            target == JIOSAAVN || registry.active_builtin(target).is_some(),
+            "inactive replacement target {target}"
+        );
         ensure!(
             manifest.sources.iter().any(|s| s.name == target),
             "manifest missing replacement {target}"
         );
     }
     for (i, source) in manifest.sources.iter().enumerate() {
-        ensure!(
-            valid_name(&source.name)
-                && (!registry.is_reserved(&source.name)
-                    || entry.replacements().any(|s| s == source.name)),
-            "invalid or reserved source {}",
-            source.name
-        );
+        if source.name == JIOSAAVN {
+            ensure!(
+                entry.name == "sources" && entry.config.contains_key(JIOSAAVN),
+                "JioSaavn requires an explicit sources plugin with [plugin.config.jiosaavn]"
+            );
+            ensure!(registry.jiosaavn_enabled(), "JioSaavn is disabled by the host");
+            ensure!(
+                source.hosts == [migrated::HOST]
+                    && source.prefixes.len() == migrated::PREFIXES.len()
+                    && migrated::PREFIXES
+                        .iter()
+                        .all(|p| source.prefixes.iter().any(|claim| claim == p)),
+                "incompatible JioSaavn claims"
+            );
+        } else {
+            ensure!(
+                valid_name(&source.name)
+                    && (!registry.is_reserved(&source.name)
+                        || entry.replacements().any(|s| s == source.name)),
+                "invalid or reserved source {}",
+                source.name
+            );
+            ensure!(
+                !source.prefixes.iter().any(|p| migrated::PREFIXES.contains(&p.as_str()))
+                    && !source.hosts.iter().any(|h| matches_host(migrated::HOST, h)),
+                "reserved JioSaavn claim"
+            );
+        }
         ensure!(!source.prefixes.is_empty() || !source.hosts.is_empty(), "missing source claims");
         for prefix in &source.prefixes {
             ensure!(

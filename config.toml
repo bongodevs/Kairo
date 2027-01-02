@@ -35,7 +35,6 @@ sessionTimeout = 60
 http = true
 local = false
 youtube = true
-jiosaavn = true
 spotify = true
 gaana = true
 
@@ -47,6 +46,7 @@ gaana = true
 # curve = "sCurve" # linear | exp | log | sCurve | sinusoidal
 # gapless = true
 
+# jssearch: is skipped unless the sources plugin provides direct JioSaavn playback.
 # Mirror resolution order (`%ISRC%`, `%QUERY%`) for metadata-only sources (per-source override: `[sources.<name>].mirrors`).
 [sources]
 mirrors = ['ytsearch:"%ISRC%"', "ytsearch:%QUERY%", "jssearch:%QUERY%"]
@@ -85,12 +85,13 @@ allowDirectVideoIds = true
 allowDirectPlaylistIds = true
 playlistLoadLimit = 6
 
-# Direct JioSaavn source configuration (set `secretKey` for direct full-track DES decryption).
-[sources.jiosaavn]
-proxy = { enabled = false }
-enabled = true
-# secretKey = "12345678"
-artistTopTracks = 20
+# JioSaavn moved to the ABI 3.0 sources plugin. Install plugins/sources.kai
+# and set KAIRO_JIOSAAVN_SECRET_KEY before uncommenting this block.
+# [[plugin]]
+# name = "sources"
+# [plugin.config.jiosaavn]
+# mirror = false
+# artistTopTracks = 20
 
 # Gaana source (`gaana.com/{song,album,playlist,artist}` URLs and `gnsearch:`), plays via HLS.
 [sources.gaana]

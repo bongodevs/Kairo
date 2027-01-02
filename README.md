@@ -29,7 +29,7 @@ Enabled in [`config.toml`](config.toml) by default:
 - ✓ YouTube (`ytsearch:`, `ytmsearch:`) — resolved through [`kairo-yt-resolver`](https://github.com/bongodevs/kairo-yt-resolver) (`SABR`, `HLS`, `CDN`; set `[sources.youtube].resolverUrl` or `KAIRO_YT_RESOLVER_URL`)
 - ✓ Spotify (`spsearch:`, `sprec:`), Apple Music (`amsearch:`), Tidal (`tdsearch:`), Pandora (`pdsearch:`), Amazon Music (`azsearch:`) — metadata + mirror playback
 - ✓ Deezer (`dzsearch:`, `dzisrc:`) — plays via mirrors, or direct Blowfish with `masterDecryptionKey` and `arls` / `[sources.keysApi]`
-- ✓ JioSaavn (`jssearch:`), Gaana (`gnsearch:`), SoundCloud (`scsearch:`), Bandcamp (`bcsearch:`), Audius (`ausearch:`), Mixcloud (`mcsearch:`), Twitch
+- ✓ Gaana (`gnsearch:`), SoundCloud (`scsearch:`), Bandcamp (`bcsearch:`), Audius (`ausearch:`), Mixcloud (`mcsearch:`), Twitch
 - ✓ Bilibili, TikTok, Instagram, Reddit, Twitter/X, Vimeo, Telegram, HTTP
 
 Disabled until configured:
@@ -39,6 +39,22 @@ Disabled until configured:
 - Yandex Music (`ymsearch:`) — `token` ([music.yandex.ru](https://music.yandex.ru))
 - VK Music (`vksearch:`) — `accessToken` ([vk.com](https://vk.com))
 - Local files — set `local = true` in `[kairo.sources]`
+
+### JioSaavn migration
+
+JioSaavn now requires the ABI 3.0 build of [kairo-sources-plugin](https://github.com/bongodevs/kairo-sources-plugin). Stop Kairo, install the matching library as `plugins/sources.kai` beside the config, set `KAIRO_JIOSAAVN_SECRET_KEY` to your authorized eight-byte key and add this entry. Restart and check for both `sources` in `plugins` and `jiosaavn` in `sourceManagers` on `/v4/info`.
+
+```toml
+[[plugin]]
+name = "sources"
+
+[plugin.config.jiosaavn]
+mirror = false
+```
+
+Remove `source:jiosaavn` from old `replaces` lists. It still works with a warning. Move `endpoint`, `artistTopTracks` and any explicit `secretKey` from `[sources.jiosaavn]` to the plugin table. Kairo never copies credentials automatically. Keep proxy policy under `[sources.jiosaavn.proxy]`. An explicit `false` for `kairo.sources.jiosaavn` or `sources.jiosaavn.enabled` still disables the provider.
+
+Use `mirror = false` to retain direct playback and let other providers use `jssearch:` as a mirror. With `mirror = true`, full tracks use other mirrors and `directFallback = true` opts into a direct retry. Previews stay direct. An absent or mirroring provider cannot serve as a mirror backend. Without the plugin saved tracks still decode, but JioSaavn playback and loads require reinstalling the plugin or rolling back Kairo.
 
 ## Build from source
 

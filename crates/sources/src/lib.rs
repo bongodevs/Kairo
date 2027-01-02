@@ -12,8 +12,8 @@ pub mod flowerytts;
 pub mod gaana;
 pub mod getyarn;
 pub mod instagram;
-pub mod jiosaavn;
 pub mod lyrics;
+pub mod migrated;
 pub mod mixcloud;
 pub mod nico;
 pub mod outbound;
@@ -55,6 +55,7 @@ pub use self::config::{
 };
 use self::lyrics::SourceLyricsHandles;
 pub use self::lyrics::{AudioLyrics, LyricsLine, LyricsRegistry};
+use self::migrated::{JIOSAAVN, matches_jiosaavn};
 pub use self::search::{AudioSearchResult, SearchText, SearchType, SearchTypes};
 pub use self::source::{AudioSource, LoadOutcome, SourceContext};
 
@@ -65,6 +66,7 @@ pub struct SourceRegistry {
     mirrors: Vec<String>,
     sources: Vec<Arc<dyn AudioSource>>,
     by_name: HashMap<String, usize>,
+    jiosaavn_enabled: bool,
     known: Vec<&'static str>,
     lyrics: LyricsRegistry,
 }
@@ -102,6 +104,13 @@ impl SourceRegistry {
             mirrors: sources_config.mirrors.clone(),
             sources: Vec::new(),
             by_name: HashMap::new(),
+            jiosaavn_enabled: enabled.is_enabled(JIOSAAVN)
+                && sources_config
+                    .extra
+                    .get(JIOSAAVN)
+                    .and_then(|v| v.get("enabled"))
+                    .and_then(|v| v.as_bool())
+                    != Some(false),
             known: Vec::new(),
             lyrics: LyricsRegistry::default(),
         };
@@ -149,7 +158,6 @@ impl SourceRegistry {
             .map(Arc::new);
 
         self.mount("youtube", enabled, |ctx| youtube::build(cfg, ctx))?;
-        self.mount("jiosaavn", enabled, |ctx| jiosaavn::build(cfg, ctx))?;
         self.mount_arc("spotify", enabled, spotify_src.clone());
         self.mount("applemusic", enabled, |ctx| applemusic::build(cfg, ctx))?;
         self.mount_arc("deezer", enabled, deezer_src.clone());
@@ -232,11 +240,38 @@ impl SourceRegistry {
     }
 
     pub fn is_reserved(&self, name: &str) -> bool {
-        name == "kairo" || self.known.contains(&name) || self.by_name.contains_key(name)
+        matches!(name, "kairo" | JIOSAAVN)
+            || self.known.contains(&name)
+            || self.by_name.contains_key(name)
+    }
+
+    pub fn jiosaavn_enabled(&self) -> bool {
+        self.jiosaavn_enabled
+    }
+
+    pub fn warn_unavailable_mirrors(&self) {
+        let missing = match self.source_by_name(JIOSAAVN) {
+            Ok(provider) if provider.mirror_providers().is_none() => return,
+            Ok(_) => "JioSaavn is in mirror mode. Set mirror = false to use it as a backend.",
+            Err(message) => {
+                if self.jiosaavn_enabled {
+                    tracing::warn!("{message} JioSaavn mirror queries will be skipped.");
+                }
+                return;
+            }
+        };
+        let routes = self.sources.iter().flat_map(|s| [s.mirror_providers(), s.fallback_mirrors()]);
+        if routes.flatten().flatten().chain(&self.mirrors).any(|t| matches_jiosaavn(t.trim())) {
+            tracing::warn!("{missing} JioSaavn mirror queries will be skipped.");
+        }
     }
 
     pub fn media_client(&self) -> &outbound::MediaClient {
         self.ctx.http()
+    }
+
+    pub fn jiosaavn_client(&self) -> &outbound::MediaClient {
+        self.context(JIOSAAVN).http()
     }
 
     fn register_arc(&mut self, source: Arc<dyn AudioSource>) {
@@ -245,7 +280,9 @@ impl SourceRegistry {
             self.sources[idx] = source;
             return;
         }
-        let insert_at = if source.is_fallback() {
+        let insert_at = if name == JIOSAAVN {
+            self.by_name.get("youtube").map_or(0, |i| i + 1)
+        } else if source.is_fallback() {
             self.sources.len()
         } else {
             self.sources.iter().position(|s| s.is_fallback()).unwrap_or(self.sources.len())
@@ -266,16 +303,20 @@ impl SourceRegistry {
 
     #[must_use]
     pub fn source_for_identifier(&self, identifier: &str) -> Option<&str> {
+        if matches_jiosaavn(identifier) {
+            return Some(JIOSAAVN);
+        }
         self.sources.iter().find(|s| s.can_handle(identifier)).map(|s| s.name())
     }
 
     pub async fn load(&self, identifier: &str) -> LoadOutcome {
-        for source in &self.sources {
-            if source.can_handle(identifier) {
-                return source.load(identifier, self.context(source.name())).await;
-            }
+        let Some(name) = self.source_for_identifier(identifier) else {
+            return LoadOutcome::Empty;
+        };
+        match self.source_by_name(name) {
+            Ok(source) => source.load(identifier, self.context(name)).await,
+            Err(message) => common::load_error(message, kairo_core::ExceptionSeverity::Common),
         }
-        LoadOutcome::Empty
     }
 
     pub async fn load_search(
@@ -349,8 +390,11 @@ impl SourceRegistry {
         };
         let mut failed_sources: Vec<&str> = Vec::new();
         for mq in mirror::expand_mirror_queries(target, templates) {
+            // A missing or delegating provider must never fall through to local or HTTP.
+            let jiosaavn = matches_jiosaavn(&mq.query);
             let Some(backend) = self.sources.iter().find(|s| {
-                s.name() != target.source_name
+                (!jiosaavn || s.name() == JIOSAAVN)
+                    && s.name() != target.source_name
                     && s.mirror_providers().is_none()
                     && !failed_sources.contains(&s.name())
                     && s.can_handle(&mq.query)
@@ -404,7 +448,10 @@ impl SourceRegistry {
         if let Some(&idx) = self.by_name.get(name) {
             return Ok(self.sources[idx].as_ref());
         }
-        if self.known.contains(&name) {
+        if name == JIOSAAVN && self.jiosaavn_enabled {
+            return Err(migrated::MISSING.into());
+        }
+        if name == JIOSAAVN || self.known.contains(&name) {
             Err(format!("{name} source is disabled"))
         } else {
             Err(format!("unknown source: {name}"))
