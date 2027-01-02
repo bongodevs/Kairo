@@ -1,3 +1,6 @@
+mod plugins;
+pub(crate) use plugins::valid_name;
+pub use plugins::{Plugin, Plugins};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -16,6 +19,8 @@ use crate::players::settings::resolve_crossfade_durations;
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub plugins: Plugins,
+    pub plugin: Vec<Plugin>,
     pub server: ServerConfig,
     pub kairo: EngineConfig,
     pub metrics: MetricsConfig,
@@ -341,6 +346,8 @@ pub enum ConfigError {
     Env { name: &'static str, value: String, reason: String },
     #[error(transparent)]
     Validation(#[from] ConfigValidationError),
+    #[error("{0}")]
+    Plugins(String),
 }
 
 impl Config {
@@ -354,8 +361,16 @@ impl Config {
             .map_err(|source| ConfigError::Read { path: path.to_path_buf(), source })?;
         let mut config: Self = toml::from_str(&raw)
             .map_err(|source| ConfigError::Parse { path: path.to_path_buf(), source })?;
-        config.apply_env()?;
         config.validate()?;
+        if let Some(base) = path.parent() {
+            config.plugins.directory = base.join(&config.plugins.directory);
+            for entry in &mut config.plugin {
+                if let Some(local) = &mut entry.path {
+                    *local = base.join(&*local);
+                }
+            }
+        }
+        config.apply_env()?;
         Ok(config)
     }
 
@@ -385,7 +400,7 @@ impl Config {
         Ok(())
     }
 
-    pub fn validate(&self) -> Result<(), ConfigValidationError> {
-        Ok(())
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        self.plugins.validate(&self.plugin).map_err(ConfigError::Plugins)
     }
 }

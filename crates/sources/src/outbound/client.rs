@@ -83,6 +83,10 @@ impl MediaClient {
         Self::new(Arc::new(Policy::new(&config).unwrap()), Duration::from_secs(5), false, None)
             .unwrap()
     }
+    pub fn validate_url(&self, url: &Url) -> io::Result<()> {
+        let scope = self.0.scoped.iter().find(|(u, _)| u.origin() == url.origin()).map(|(u, _)| u);
+        self.0.policy.check_url(scope, url)
+    }
     pub fn request(&self, method: Method, url: impl IntoUrl) -> MediaRequest {
         let builder = url.into_url().map_err(MediaError::from).and_then(|url| {
             if !url.username().is_empty() || url.password().is_some() {

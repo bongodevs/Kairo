@@ -7,6 +7,8 @@ edition.workspace = true
 resolver = "2"
 members = [
     "crates/core",
+    "crates/kairo-plugin-api",
+    "examples/catalog",
     "crates/filter",
     "crates/sources",
 ]
@@ -47,6 +49,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["chrono", "env-filter"] }
 
 [dependencies]
+kairo-plugin-api = { path = "crates/kairo-plugin-api", default-features = false, features = ["host"] }
 anyhow.workspace = true
 async-trait.workspace = true
 axum.workspace = true
@@ -87,3 +90,6 @@ opt-level = 3
 
 [profile.dev.package.kairo-filter]
 opt-level = 3
+
+[dev-dependencies]
+catalog = { path = "examples/catalog" }

@@ -156,7 +156,11 @@ impl SourceContext {
 #[async_trait]
 pub trait AudioSource: Send + Sync {
     /// Canonical source name (`TrackInfo.source_name` and `[kairo.sources]`).
-    fn name(&self) -> &'static str;
+    fn name(&self) -> &str;
+
+    fn direct_fallback(&self) -> bool {
+        false
+    }
 
     /// Mirror query templates when this source delegates playback to playable backends.
     fn mirror_providers(&self) -> Option<&[String]> {

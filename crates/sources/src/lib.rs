@@ -64,7 +64,7 @@ pub struct SourceRegistry {
     proxies: HashMap<String, SourceContext>,
     mirrors: Vec<String>,
     sources: Vec<Arc<dyn AudioSource>>,
-    by_name: HashMap<&'static str, usize>,
+    by_name: HashMap<String, usize>,
     known: Vec<&'static str>,
     lyrics: LyricsRegistry,
 }
@@ -224,6 +224,14 @@ impl SourceRegistry {
         self.register_arc(Arc::from(source));
     }
 
+    pub fn is_reserved(&self, name: &str) -> bool {
+        name == "kairo" || self.known.contains(&name) || self.by_name.contains_key(name)
+    }
+
+    pub fn media_client(&self) -> &outbound::MediaClient {
+        self.ctx.http()
+    }
+
     fn register_arc(&mut self, source: Arc<dyn AudioSource>) {
         let name = source.name();
         if let Some(&idx) = self.by_name.get(name) {
@@ -235,11 +243,13 @@ impl SourceRegistry {
         } else {
             self.sources.iter().position(|s| s.is_fallback()).unwrap_or(self.sources.len())
         };
-        self.sources.insert(insert_at, source);
-        self.by_name.clear();
-        for (idx, src) in self.sources.iter().enumerate() {
-            self.by_name.insert(src.name(), idx);
+        for index in self.by_name.values_mut() {
+            if *index >= insert_at {
+                *index += 1;
+            }
         }
+        self.by_name.insert(name.to_owned(), insert_at);
+        self.sources.insert(insert_at, source);
     }
 
     #[must_use]
@@ -248,7 +258,7 @@ impl SourceRegistry {
     }
 
     #[must_use]
-    pub fn source_for_identifier(&self, identifier: &str) -> Option<&'static str> {
+    pub fn source_for_identifier(&self, identifier: &str) -> Option<&str> {
         self.sources.iter().find(|s| s.can_handle(identifier)).map(|s| s.name())
     }
 
@@ -284,7 +294,12 @@ impl SourceRegistry {
         let info = track.info().ok_or_else(|| String::from("track is unresolved"))?;
         let source = self.source_by_name(&info.source_name)?;
         if let Some(providers) = source.mirror_providers() {
-            return self.open_mirror(track, providers).await;
+            let result = self.open_mirror(track, providers).await;
+            if result.is_err() && source.direct_fallback() && mirror::preview_url(track)?.is_none()
+            {
+                return source.open(track, self.context(source.name())).await;
+            }
+            return result;
         }
         match source.open(track, self.context(source.name())).await {
             Ok(input) => Ok(input),
@@ -325,7 +340,7 @@ impl SourceRegistry {
             }
             enriched.as_ref().and_then(Track::info).unwrap_or(raw)
         };
-        let mut failed_sources: Vec<&'static str> = Vec::new();
+        let mut failed_sources: Vec<&str> = Vec::new();
         for mq in mirror::expand_mirror_queries(target, templates) {
             let Some(backend) = self.sources.iter().find(|s| {
                 s.name() != target.source_name
