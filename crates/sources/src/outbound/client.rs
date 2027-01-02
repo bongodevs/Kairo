@@ -68,19 +68,20 @@ impl MediaClient {
         };
         let public = build(None)?;
         let mut scoped = Vec::new();
-        for (url, _) in &policy.origins {
+        for url in &policy.origins {
             scoped.push((url.clone(), build(Some(url.clone()))?));
         }
         Ok(Self(Arc::new(Clients { public, scoped, policy }), (!follow).then_some(timeout)))
     }
     #[cfg(test)]
     pub(crate) fn fixture_loopback(addr: std::net::SocketAddr) -> Self {
-        let mut config = super::MediaConfig::default();
-        config.approved_origins.push(super::MediaOrigin {
-            origin: format!("http://{addr}"),
-            addresses: vec![super::Prefix(addr.ip(), 32)],
-        });
-        Self::new(Arc::new(Policy::new(&config).unwrap()), Duration::from_secs(5), false, None)
+        Self::fixture_origins(&[&format!("http://{addr}")])
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_origins(urls: &[&str]) -> Self {
+        let origins = urls.iter().map(|url| Url::parse(url).unwrap()).collect();
+        Self::new(Arc::new(Policy { max: 5, origins }), Duration::from_secs(5), false, None)
             .unwrap()
     }
     pub fn request(&self, method: Method, url: impl IntoUrl) -> MediaRequest {
@@ -185,11 +186,7 @@ impl MediaRequest {
 impl MediaClient {
     pub(crate) fn fixture_transport(public: Client) -> Self {
         Self(
-            Arc::new(Clients {
-                public,
-                scoped: Vec::new(),
-                policy: Arc::new(Policy::new(&Default::default()).unwrap()),
-            }),
+            Arc::new(Clients { public, scoped: Vec::new(), policy: Arc::new(Policy::default()) }),
             None,
         )
     }

@@ -76,6 +76,7 @@ albumLoadLimit = 6
 [sources.youtube]
 proxy = { enabled = false }
 enabled = true
+# The resolver can use a private hostname or IP. Kairo connects to this origin directly.
 resolverUrl = "http://127.0.0.1:8787"
 # apiToken = ""
 timeoutMs = 30000
