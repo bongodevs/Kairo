@@ -70,8 +70,10 @@ async fn jiosaavn_replay() {
     let file = env::var("KAIRO_SOURCES_PLUGIN").unwrap();
     let dir = Fixture::new();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = env::var("REPLAY_ORIGIN")
-        .unwrap_or_else(|_| format!("http://{}", listener.local_addr().unwrap()));
+    let port = env::var("REPLAY_PORT")
+        .map(|value| value.parse().unwrap())
+        .unwrap_or_else(|_| listener.local_addr().unwrap().port());
+    let origin = format!("http://127.0.0.1:{port}");
     let media = format!("{origin}/sample.wav");
     let direct = encrypted(&media);
     let details = Arc::new(AtomicUsize::new(0));
@@ -97,9 +99,6 @@ async fn jiosaavn_replay() {
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let mut cfg: Config = toml::from_str(&format!(
         r#"
-        [[kairo.outbound.media.approvedOrigins]]
-        origin="{origin}"
-        addresses=["127.0.0.1"]
         [sources]
         mirrors=["fixture:%QUERY%"]
         [sources.jiosaavn]
@@ -115,6 +114,7 @@ async fn jiosaavn_replay() {
     "#
     ))
     .unwrap();
+    cfg.kairo.outbound.media.fixture_port = Some(port);
     cfg.plugins.directory = dir.0.clone();
     cfg.plugin[0].path = Some(file.into());
     cfg.validate().unwrap();
@@ -150,11 +150,10 @@ async fn jiosaavn_replay() {
     plugins.stop().await;
     assert!(matches!(sources.load(SONG).await, LoadOutcome::Error { .. }));
     let replay = fresh.clone();
-    let address = origin.clone();
     let status = tokio::task::spawn_blocking(move || {
         std::process::Command::new(env::current_exe().unwrap())
             .args(["--ignored", "--exact", "plugins::tests::replacement::jiosaavn_replay"])
-            .env("REPLAY_ORIGIN", address)
+            .env("REPLAY_PORT", port.to_string())
             .env("REPLAY_TRACK", replay)
             .status()
             .unwrap()

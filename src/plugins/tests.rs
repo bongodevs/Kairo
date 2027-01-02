@@ -197,10 +197,8 @@ fn cached_release_must_match_lock() {
 async fn http_requires_permission_and_has_its_own_deadline() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let cfg: Config = toml::from_str(&format!(
-        "[[kairo.outbound.media.approvedOrigins]]\norigin='{url}'\naddresses=['127.0.0.1']"
-    ))
-    .unwrap();
+    let mut cfg = Config::default();
+    cfg.kairo.outbound.media.fixture_port = Some(listener.local_addr().unwrap().port());
     let mut host = Host { client: None, timeout: Duration::from_millis(30) };
     let request = || HttpRequest {
         url: url.clone(),
@@ -250,10 +248,7 @@ async fn frozen_abi_3_0_load_open_and_shutdown() {
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let mut cfg = dir.config(&format!("url='{origin}/sample.wav'"));
     cfg.plugin[0].path = Some(plugin.clone());
-    cfg.kairo.outbound.media.approved_origins.push(kairo_sources::outbound::MediaOrigin {
-        origin,
-        addresses: vec!["127.0.0.1".to_owned().try_into().unwrap()],
-    });
+    cfg.kairo.outbound.media.fixture_port = Some(listener.local_addr().unwrap().port());
     let input = open_catalog(&cfg, "catalog:full", false).await.unwrap();
     verify_audio_request(listener, input).await;
     assert_eq!(before, digest());
