@@ -350,7 +350,7 @@ impl SourcePayloadCodec for OpaqueSourceCodec {
     }
 }
 
-struct ExtendedTrackCodec;
+pub struct ExtendedTrackCodec;
 
 impl SourcePayloadCodec for ExtendedTrackCodec {
     fn encode(

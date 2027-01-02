@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 pub(super) struct Adapter {
     pub source: Source,
+    pub original: Option<Arc<dyn AudioSource>>,
     pub runtime: Arc<Runtime>,
 }
 
@@ -28,6 +29,9 @@ impl AudioSource for Adapter {
     }
 
     fn can_handle(&self, id: &str) -> bool {
+        if let Some(original) = &self.original {
+            return original.can_handle(id);
+        }
         if self.source.prefixes.iter().any(|prefix| id.starts_with(prefix)) {
             return true;
         }
@@ -55,7 +59,7 @@ impl AudioSource for Adapter {
             .runtime
             .call(async |plugin| {
                 let load = plugin.load(self.name(), id).await?;
-                convert(self.name(), load).map_err(Failure::Unavailable)
+                convert(self.name(), load, self.original.is_some()).map_err(Failure::Unavailable)
             })
             .await;
         result.unwrap_or_else(|e| {
@@ -109,10 +113,13 @@ pub(super) fn validate_headers(headers: &api::Headers) -> Result<(), String> {
     Ok(())
 }
 
-fn convert(source: &str, load: Load) -> Result<LoadOutcome, String> {
+fn convert(source: &str, load: Load, replacement: bool) -> Result<LoadOutcome, String> {
     let build = |t: api::Track| {
         if t.identifier.is_empty() || t.data.as_ref().is_some_and(|d| d.len() > api::MAX_DATA) {
             return Err("invalid plugin track".to_owned());
+        }
+        if replacement && t.data.is_some() {
+            return Err("replacement tracks cannot carry private source data".into());
         }
         let reference = SourceReference::with_title(t.identifier.clone(), t.title.clone());
         let info = TrackInfo {
@@ -129,10 +136,17 @@ fn convert(source: &str, load: Load) -> Result<LoadOutcome, String> {
         };
         let payload =
             t.data.map_or(SourceData::None, |s| SourceData::Opaque(s.into_bytes().into()));
-        Ok(TrackBuilder::new(reference, info)
+        let track = TrackBuilder::new(reference, info)
             .plugin_info(t.plugin_info)
             .source_data(payload)
-            .build())
+            .build();
+        if replacement {
+            use kairo_core::track::codec::{ExtendedTrackCodec, SourcePayloadCodec};
+            ExtendedTrackCodec
+                .encode(track.source_data(), track.plugin_info())
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(track)
     };
     Ok(match load {
         Load::Empty => LoadOutcome::Empty,
@@ -173,4 +187,11 @@ fn to_wire(track: &Track) -> Result<api::Track, String> {
         plugin_info: track.plugin_info().clone(),
         data,
     })
+}
+
+#[test]
+fn replacement_rejects_private_data() {
+    let track =
+        api::Track { identifier: "id".into(), data: Some("private".into()), ..Default::default() };
+    assert!(convert("jiosaavn", Load::Track(track), true).is_err());
 }

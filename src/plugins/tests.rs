@@ -80,7 +80,7 @@ async fn absent_directory_keeps_builtins_only() {
     assert!(!config.plugins.directory.exists());
 }
 
-struct Mirror(Track);
+struct Mirror(Track, String);
 #[async_trait::async_trait]
 impl AudioSource for Mirror {
     fn name(&self) -> &str {
@@ -93,7 +93,7 @@ impl AudioSource for Mirror {
         LoadOutcome::Track(self.0.make_clone())
     }
     async fn open(&self, _: &Track, ctx: &SourceContext) -> Result<Input, String> {
-        Ok(ctx.http_input("https://example.org/mirror"))
+        Ok(ctx.http_input(&self.1))
     }
 }
 
@@ -114,8 +114,10 @@ async fn open_catalog(cfg: &Config, id: &str, mirror: bool) -> Result<Input, Str
     if mirror {
         let mut info = track.info().unwrap().clone();
         info.source_name = "fixture".into();
-        sources
-            .register(Box::new(Mirror(TrackBuilder::new(track.reference().clone(), info).build())));
+        sources.register(Box::new(Mirror(
+            TrackBuilder::new(track.reference().clone(), info).build(),
+            "https://example.org/mirror".into(),
+        )));
     }
     let result = sources.open_input(&track).await;
     plugins.stop().await;
@@ -328,26 +330,27 @@ async fn release_download_verifies_before_publishing() {
 
 async fn verify_audio_request(listener: tokio::net::TcpListener, input: Input) {
     use songbird::input::codecs::{get_codec_registry, get_probe};
-    let router = axum::Router::new().route(
-        "/sample.wav",
-        axum::routing::get(|| async {
-            // One second of silence, mono 8 kHz signed PCM.
-            let mut wav = b"RIFF".to_vec();
-            wav.extend(16_036u32.to_le_bytes());
-            wav.extend(b"WAVEfmt ");
-            wav.extend(16u32.to_le_bytes());
-            for n in [1u16, 1, 8000, 0, 16000, 0, 2, 16] {
-                wav.extend(n.to_le_bytes())
-            }
-            wav.extend(b"data");
-            wav.extend(16_000u32.to_le_bytes());
-            wav.resize(16_044, 0);
-            ([("content-type", "audio/wav")], wav)
-        }),
-    );
+    let router = axum::Router::new().route("/sample.wav", axum::routing::get(sample));
     let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let parsed = input.make_playable_async(get_codec_registry(), get_probe()).await;
     task.abort();
     let _ = task.await;
     parsed.unwrap();
 }
+
+async fn sample() -> impl axum::response::IntoResponse {
+    // One second of silence, mono 8 kHz signed PCM.
+    let mut wav = b"RIFF".to_vec();
+    wav.extend(16_036u32.to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    for n in [1u16, 1, 8000, 0, 16000, 0, 2, 16] {
+        wav.extend(n.to_le_bytes())
+    }
+    wav.extend(b"data");
+    wav.extend(16_000u32.to_le_bytes());
+    wav.resize(16_044, 0);
+    ([("content-type", "audio/wav")], wav)
+}
+
+mod replacement;

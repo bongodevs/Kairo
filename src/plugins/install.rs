@@ -62,6 +62,7 @@ pub(super) fn discover(config: &Config) -> Result<Vec<Candidate>> {
             path: None,
             repo: None,
             tag: None,
+            replaces: Vec::new(),
             config: Default::default(),
             capabilities: Some(vec!["sources".into(), "http".into()]),
         };
