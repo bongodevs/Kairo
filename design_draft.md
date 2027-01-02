@@ -1,6 +1,6 @@
 # Native plugins for Kairo
 
-Design draft · [dev fb13838](https://github.com/bongodevs/Kairo/tree/fb13838) · [plugin-systam 5ddfef0](https://github.com/bongodevs/Kairo/tree/5ddfef0)
+Design draft · [dev 936ac70](https://github.com/bongodevs/Kairo/tree/936ac70) · [plugin-systam d65f2bd](https://github.com/bongodevs/Kairo/tree/d65f2bd)
 
 **Register plugins once at startup. Keep playback on the existing path.** Built-ins stay in Kairo. With no entries and no plugin directory, proceed as today without creating files, starting workers or adding middleware. With scanning disabled and no enabled entries, skip discovery entirely. Keep today's routing, track bytes, filter handling, Opus passthrough and empty `/v4/info.plugins`.
 
@@ -14,13 +14,13 @@ Design draft · [dev fb13838](https://github.com/bongodevs/Kairo/tree/fb13838) �
 
 ## Verified constraints
 
-The [old ABI](https://github.com/bongodevs/Kairo/blob/5ddfef0/crates/kairo-plugin-api/src/abi.rs) is version 2. The plugin object exports load, open and shutdown. Its manifest registers sources only. The [old runtime](https://github.com/bongodevs/Kairo/tree/5ddfef0/src/plugins) implements checksum verification, staging, startup quarantine, a breaker and hot replacement. Its adapters target the older player layout. The [old config](https://github.com/bongodevs/Kairo/blob/5ddfef0/src/config/plugins.rs) resolves local files by name and allows a missing release checksum by opt-in.
+The [old ABI](https://github.com/bongodevs/Kairo/blob/d65f2bd/crates/kairo-plugin-api/src/abi.rs) is version 2. The plugin object exports load, open and shutdown. Its manifest registers sources only. The [old runtime](https://github.com/bongodevs/Kairo/tree/d65f2bd/src/plugins) implements checksum verification, staging, startup quarantine, a breaker and hot replacement. Its adapters target the older player layout. The [old config](https://github.com/bongodevs/Kairo/blob/d65f2bd/src/config/plugins.rs) resolves local files by name and allows a missing release checksum by opt-in.
 
 The old workspace enables Rustls `ring` and installs its provider in main. Hashing uses `sha2`. Keep dev's `rustls-rustcrypto` provider, `rustls-no-provider` client and `sha2`. Verify active features for the server and SDK builds. A lockfile entry alone does not prove a provider is linked.
 
 ### Why require a restart?
 
-The [old host](https://github.com/bongodevs/Kairo/blob/5ddfef0/crates/kairo-plugin-api/src/host.rs) calls [lib_header_from_path in abi_stable 0.11.3](https://docs.rs/abi_stable/0.11.3/src/abi_stable/library/root_mod_trait.rs.html#287-313). It deliberately retains the library for the process lifetime. There is no supported safe unload through this API. The old slot swaps an instance, drains callers and tries to shut the old instance down. Its code stays mapped. A stuck instance can also remain allocated.
+The [old host](https://github.com/bongodevs/Kairo/blob/d65f2bd/crates/kairo-plugin-api/src/host.rs) calls [lib_header_from_path in abi_stable 0.11.3](https://docs.rs/abi_stable/0.11.3/src/abi_stable/library/root_mod_trait.rs.html#287-313). It deliberately retains the library for the process lifetime. There is no supported safe unload through this API. The old slot swaps an instance, drains callers and tries to shut the old instance down. Its code stays mapped. A stuck instance can also remain allocated.
 
 **Binary, configuration and registration changes require a restart.** Stage the new file for the next start. Restart reclaims old mappings and avoids generation tracking for callbacks and live filters. Keep the last verified artifact for manual rollback. Never force an unload.
 
@@ -102,7 +102,7 @@ Build the existing registries first in server startup. Parse config and validate
 
 Keep the old limits of 16 concurrent calls per plugin, 15 seconds per operation, 4 MiB per response and 4 KiB of opaque track data. Reject excess work as busy. After five consecutive faults, timeouts or unavailable responses, open the breaker for ten seconds, then allow one probe. Successful calls reset it. Empty results, user errors and busy responses do not count. Host HTTP uses the existing outbound policy and the shorter of its own positive timeout and the remaining call deadline. Bound response bytes while reading. These deadlines require cooperative code.
 
-**Dispatch.** [SourceRegistry](https://github.com/bongodevs/Kairo/blob/fb13838/crates/sources/src/lib.rs) takes the first matching source, silently replaces duplicate names and opens tracks by name. Change static name returns to borrowed names and own dynamic index keys. Validate plugin claims before registration. Preserve built-in priority, then additions in config order, then HTTP and local fallbacks. Reject duplicate plugin names, overlapping plugin prefixes or hosts, and collisions with reserved built-in names. Keep existing built-in matchers authoritative for their identifiers.
+**Dispatch.** [SourceRegistry](https://github.com/bongodevs/Kairo/blob/936ac70/crates/sources/src/lib.rs) takes the first matching source, silently replaces duplicate names and opens tracks by name. Change static name returns to borrowed names and own dynamic index keys. Validate plugin claims before registration. Preserve built-in priority, then additions in config order, then HTTP and local fallbacks. Reject duplicate plugin names, overlapping plugin prefixes or hosts, and collisions with reserved built-in names. Keep existing built-in matchers authoritative for their identifiers.
 
 **Playback.** The plugin reads its configuration when declaring each source in the manifest. ABI 3.0 defaults to direct playback. In mirror mode the host uses `open_mirror`, which reads `isPreview` and `previewUrl` from track metadata for any source. A preview opens directly. A malformed preview fails without escalating to full playback. Full tracks use the configured mirrors. Only a source declaring `directFallback` in mirror mode may call the plugin's direct open after mirror failure. Direct and fallback requests share URL and header validation and the same outbound policy. A future minor may negotiate a per-track operation while preserving 3.0 dispatch for existing plugins. Reserve the versioned `KPLG` envelope for plugin-owned names, preserving opaque data and `pluginInfo`. Never infer ownership from untrusted track bytes.
 
