@@ -11,7 +11,7 @@ use std::{
 };
 use tokio::runtime::Handle;
 
-const MAX_ASSET: usize = 32 * 1024 * 1024;
+pub(super) const MAX_ASSET: usize = 32 * 1024 * 1024;
 
 pub(super) struct Candidate {
     pub entry: Plugin,
@@ -79,7 +79,13 @@ pub(super) struct Staged {
 pub(super) fn stage(dir: &Path, candidate: &Candidate) -> Result<Staged> {
     let name = &candidate.entry.name;
     let bytes = match (&candidate.entry.repo, &candidate.entry.tag) {
-        (Some(repo), Some(tag)) => release(dir, name, repo, tag)?,
+        (Some(repo), Some(tag)) => {
+            let client = reqwest::Client::builder()
+                .https_only(true)
+                .timeout(Duration::from_secs(120))
+                .build()?;
+            release(dir, name, repo, tag, "https://github.com", &client)?
+        }
         _ => read(&candidate.path, MAX_ASSET)?,
     };
     let hash = digest(&bytes);
@@ -133,7 +139,14 @@ fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn release(dir: &Path, name: &str, repo: &str, tag: &str) -> Result<Vec<u8>> {
+pub(super) fn release(
+    dir: &Path,
+    name: &str,
+    repo: &str,
+    tag: &str,
+    origin: &str,
+    client: &reqwest::Client,
+) -> Result<Vec<u8>> {
     let cache = dir.join(".downloads");
     fs::create_dir_all(&cache)?;
     let lock = dir.join("plugins.lock");
@@ -157,35 +170,47 @@ fn release(dir: &Path, name: &str, repo: &str, tag: &str) -> Result<Vec<u8>> {
             return Ok(bytes);
         }
     }
-    let url = format!("https://github.com/{repo}/releases/download/{tag}/{asset}");
-    let (bytes, hash) = Handle::current().block_on(async {
-        let client = reqwest::Client::builder()
-            .https_only(true)
-            .timeout(Duration::from_secs(120))
-            .build()?;
-        let sidecar = fetch(&client, &format!("{url}.sha256"), 4096).await?;
-        let checksum =
-            std::str::from_utf8(&sidecar)?.split_whitespace().next().context("empty checksum")?;
-        let bytes = fetch(&client, &url, MAX_ASSET).await?;
-        let hash = digest(&bytes);
-        ensure!(
-            checksum.eq_ignore_ascii_case(&hash) && expected.is_none_or(|pin| pin == &hash),
-            "release checksum mismatch"
-        );
-        Ok::<_, anyhow::Error>((bytes, hash))
-    })?;
+    let url = format!("{origin}/{repo}/releases/download/{tag}/{asset}");
+    let bytes =
+        Handle::try_current()?.block_on(download(client, &url, expected.map(String::as_str)))?;
     check_target(&bytes)?;
-    publish(&cache.join(&hash), &bytes)?;
-    pins.insert(key, hash);
-    publish(&lock, &serde_json::to_vec_pretty(&pins)?)?;
+    let hash = digest(&bytes);
+    pins.insert(key, hash.clone());
+    let updated = serde_json::to_vec_pretty(&pins)?;
+    ensure!(updated.len() <= 1024 * 1024, "plugin lock file too large");
+    publish(&cache.join(hash), &bytes)?;
+    publish(&lock, &updated)?;
+    Ok(bytes)
+}
+
+async fn download(client: &reqwest::Client, url: &str, expected: Option<&str>) -> Result<Vec<u8>> {
+    let sidecar = fetch(client, &format!("{url}.sha256"), 4096).await?;
+    let checksum =
+        std::str::from_utf8(&sidecar)?.split_whitespace().next().context("empty checksum")?;
+    ensure!(
+        checksum.len() == 64 && checksum.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid release checksum"
+    );
+    ensure!(
+        expected.is_none_or(|pin| pin.eq_ignore_ascii_case(checksum)),
+        "pinned checksum mismatch"
+    );
+    let bytes = fetch(client, url, MAX_ASSET).await?;
+    ensure!(checksum.eq_ignore_ascii_case(&digest(&bytes)), "release checksum mismatch");
     Ok(bytes)
 }
 
 async fn fetch(client: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<u8>> {
-    let mut response = client.get(url).send().await?.error_for_status()?;
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(reqwest::Error::without_url)?;
     ensure!(response.status().is_success(), "unexpected release response");
+    ensure!(response.content_length().is_none_or(|n| n <= limit as u64), "release asset too large");
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
+    while let Some(chunk) = response.chunk().await.map_err(reqwest::Error::without_url)? {
         ensure!(chunk.len() <= limit - bytes.len(), "release asset too large");
         bytes.extend_from_slice(&chunk);
     }

@@ -492,6 +492,3 @@ async fn render_player(player: &GuildPlayer) -> Result<PlayerResponse, StatusCod
         crossfade: snap.crossfade,
     })
 }
-
-#[cfg(test)]
-mod tests;

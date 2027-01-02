@@ -1,0 +1,22 @@
+name: Native plugin tests
+on:
+  pull_request:
+  push:
+    branches: [dev, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  plugins:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check frozen ABI inputs
+        working-directory: examples/catalog/abi-3.0
+        run: sha256sum -c SHA256SUMS
+      - run: cargo test --locked --workspace

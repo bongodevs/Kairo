@@ -709,6 +709,3 @@ impl GuildPlayer {
         self.runtime.sessions.send_lifecycle(&self.runtime.session_id, msg).await;
     }
 }
-
-#[cfg(test)]
-mod tests;

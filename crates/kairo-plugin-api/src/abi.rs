@@ -8,7 +8,7 @@ use abi_stable::{
 use async_ffi::{FfiFuture, FutureExt};
 use futures_util::FutureExt as _;
 use serde::{Serialize, de::DeserializeOwned};
-use std::panic::AssertUnwindSafe;
+use std::{io, panic::AssertUnwindSafe};
 
 pub type Reply = RResult<RString, RString>;
 
@@ -39,12 +39,25 @@ impl RootModule for PluginRootRef {
     const VERSION_STRINGS: VersionStrings = VersionStrings::new("3.0.0");
 }
 
-pub fn encode(value: impl Serialize) -> Result<RString, String> {
-    let body = serde_json::to_string(&value).map_err(|e| e.to_string())?;
-    if body.len() > crate::MAX_MESSAGE {
-        return Err("message too large".into());
+struct Message(Vec<u8>);
+
+impl io::Write for Message {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > crate::MAX_MESSAGE - self.0.len() {
+            return Err(io::Error::other("message too large"));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
     }
-    Ok(body.into())
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub fn encode(value: impl Serialize) -> Result<RString, String> {
+    let mut body = Message(Vec::new());
+    serde_json::to_writer(&mut body, &value).map_err(|e| e.to_string())?;
+    String::from_utf8(body.0).map(RString::from).map_err(|e| e.to_string())
 }
 
 pub fn decode<T: DeserializeOwned>(s: &str) -> Result<T, String> {
@@ -75,4 +88,10 @@ pub async fn call<T: DeserializeOwned>(
     let body =
         handle.request(method.into(), encode(input)?).await.into_result().map_err(String::from)?;
     decode(body.as_str())
+}
+
+#[test]
+fn bounds_encoded_json_including_escapes() {
+    assert!(encode("\n".repeat(crate::MAX_MESSAGE / 2)).is_err());
+    assert!(encode("x".repeat(crate::MAX_MESSAGE - 2)).is_ok());
 }

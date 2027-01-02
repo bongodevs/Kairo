@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use kairo_plugin_api::{Failure, Host, Load, Manifest, Media, Playback, Plugin, Source, Track};
 use serde_json::Value;
 

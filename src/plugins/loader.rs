@@ -4,18 +4,25 @@ use super::{
     runtime::{Host, Runtime},
     source::{Adapter, matches_host},
 };
-use crate::config::{Config, Plugin, valid_name};
+use crate::{
+    config::{Config, Plugin, valid_name},
+    utils::locked,
+};
 use anyhow::{Context, Result, ensure};
 use kairo_core::track::codec::TrackCodecs;
 use kairo_plugin_api::{Manifest, Source, host::Library};
 use kairo_sources::SourceRegistry;
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 #[derive(Default)]
 pub(crate) struct Plugins {
     pub versions: Vec<(String, String)>,
     active: Vec<Arc<Runtime>>,
-    markers: Vec<PathBuf>,
+    markers: Mutex<Vec<PathBuf>>,
 }
 
 impl Plugins {
@@ -63,7 +70,7 @@ impl Plugins {
         let staged = install::stage(&config.plugins.directory, candidate)?;
         let mut guard = Marker(Some(staged.marker.clone()));
         let settings = serde_json::to_value(&entry.config)?;
-        let mut lib = Library::load(&staged.path, &settings).map_err(anyhow::Error::msg)?;
+        let mut lib = Library::load(&staged.path, &settings)?;
         validate(entry, &lib.manifest, sources, claims)?;
         let version = lib.manifest.version.clone();
         let registrations = std::mem::take(&mut lib.manifest.sources);
@@ -71,7 +78,7 @@ impl Plugins {
             client: entry.grants("http").then(|| sources.media_client().clone()),
             timeout: Duration::from_millis(config.plugins.http_timeout_ms),
         };
-        let runtime = Arc::new(Runtime::new(lib.init(host).map_err(anyhow::Error::msg)?));
+        let runtime = Arc::new(Runtime::new(lib.init(host)?));
         for source in registrations {
             codecs.register(PluginCodec::new(&source.name))?;
             sources
@@ -80,14 +87,16 @@ impl Plugins {
         }
         self.versions.push((entry.name.clone(), version));
         self.active.push(runtime);
-        self.markers.push(staged.marker);
+        locked(&self.markers).push(staged.marker);
         guard.0 = None;
         tracing::info!(plugin = %entry.name, "plugin loaded");
         Ok(())
     }
 
     pub async fn disarm(&self) {
-        for marker in &self.markers {
+        // A later process may have armed the same build by the time we shut down.
+        let markers = std::mem::take(&mut *locked(&self.markers));
+        for marker in markers {
             if let Err(e) = tokio::fs::remove_file(marker).await
                 && e.kind() != std::io::ErrorKind::NotFound
             {

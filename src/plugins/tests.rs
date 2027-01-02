@@ -82,8 +82,11 @@ impl AudioSource for Mirror {
 
 async fn playback(settings: &str, id: &str, mirror: bool) -> Result<Input, String> {
     let dir = Fixture::new();
-    let cfg = dir.config(settings);
-    let (plugins, mut sources, codecs) = Plugins::start(&cfg, registry(&cfg)).await.unwrap();
+    open_catalog(&dir.config(settings), id, mirror).await
+}
+
+async fn open_catalog(cfg: &Config, id: &str, mirror: bool) -> Result<Input, String> {
+    let (plugins, mut sources, codecs) = Plugins::start(cfg, registry(cfg)).await.unwrap();
     assert_eq!(plugins.versions[0].0, "catalog");
     let LoadOutcome::Track(track) = sources.load(id).await else {
         panic!("expected catalog track")
@@ -99,6 +102,7 @@ async fn playback(settings: &str, id: &str, mirror: bool) -> Result<Input, Strin
     }
     let result = sources.open_input(&track).await;
     plugins.stop().await;
+    assert!(matches!(sources.load(id).await, LoadOutcome::Error { .. }));
     result
 }
 
@@ -153,6 +157,7 @@ fn scanning_and_staging() {
 
 #[test]
 fn cached_release_must_match_lock() {
+    let _ = rustls_rustcrypto::provider().install_default();
     let dir = Fixture::new();
     let mut cfg = dir.config("");
     let entry = &mut cfg.plugin[0];
@@ -201,8 +206,140 @@ fn rejects_reserved_names_and_overlapping_claims() {
     let entry = &cfg.plugin[0];
     assert!(loader::validate(entry, &manifest, &registry, &[]).is_err());
     manifest.sources[0].name = "one".into();
+    manifest.requires.push("filters".into());
+    assert!(loader::validate(entry, &manifest, &registry, &[]).is_err());
+    manifest.requires.clear();
     let mut other = manifest.sources[0].clone();
     other.name = "two".into();
     other.hosts = vec!["music.example.org".into()];
     assert!(loader::validate(entry, &manifest, &registry, &[other]).is_err());
+}
+
+#[tokio::test]
+async fn frozen_abi_3_0_load_open_and_shutdown() {
+    use sha2::{Digest, Sha256};
+    let dir = Fixture::new();
+    let plugin = tokio::task::spawn_blocking(|| {
+        // Use a standalone lockfile and target so Cargo cannot reuse the current SDK.
+        let root = std::env::current_dir().unwrap();
+        let target = root.join("target/abi-3.0");
+        let build = std::process::Command::new(env!("CARGO"))
+            .current_dir(root.join("examples/catalog/abi-3.0"))
+            .args(["build", "--locked", "-p", "catalog", "--target-dir"])
+            .arg(&target)
+            .status()
+            .unwrap();
+        assert!(build.success());
+        target.join("debug").join(binary().file_name().unwrap())
+    })
+    .await
+    .unwrap();
+    let digest = || Sha256::digest(fs::read(&plugin).unwrap());
+    let before = digest();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let mut cfg = dir.config(&format!("url='{origin}/sample.wav'"));
+    cfg.plugin[0].path = Some(plugin.clone());
+    cfg.kairo.outbound.media.approved_origins.push(kairo_sources::outbound::MediaOrigin {
+        origin,
+        addresses: vec!["127.0.0.1".to_owned().try_into().unwrap()],
+    });
+    let input = open_catalog(&cfg, "catalog:full", false).await.unwrap();
+    verify_audio_request(listener, input).await;
+    assert_eq!(before, digest());
+}
+
+#[tokio::test]
+async fn release_download_verifies_before_publishing() {
+    use axum::{
+        Router,
+        body::{Body, Bytes},
+        extract::Path,
+        http::StatusCode,
+        response::IntoResponse,
+        routing::get,
+    };
+    use sha2::{Digest, Sha256};
+    let _ = rustls_rustcrypto::provider().install_default();
+    let bytes = Bytes::from(fs::read(binary()).unwrap());
+    let checksum = format!("{:x}", Sha256::digest(&bytes));
+    let asset = format!("catalog-{}-{}.kai", env::consts::OS, env::consts::ARCH);
+    let router = Router::new().route(
+        "/org/repo/releases/download/{tag}/{asset}",
+        get(move |Path((tag, file)): Path<(String, String)>| async move {
+            if file == format!("{asset}.sha256") {
+                return match tag.as_str() {
+                    "bad" => "0".repeat(64).into_response(),
+                    "unsigned" => StatusCode::NOT_FOUND.into_response(),
+                    _ => format!("{checksum}  {asset}\n").into_response(),
+                };
+            }
+            assert_eq!(file, asset);
+            match tag.as_str() {
+                "missing" => StatusCode::NOT_FOUND.into_response(),
+                "large" => {
+                    let chunk = Bytes::from(vec![0; 65536]);
+                    let chunks = (0..=install::MAX_ASSET / chunk.len())
+                        .map(move |_| Ok::<_, std::io::Error>(chunk.clone()));
+                    Body::from_stream(futures_util::stream::iter(chunks)).into_response()
+                }
+                _ => bytes.into_response(),
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let result = tokio::task::spawn_blocking(move || {
+        let dir = Fixture::new();
+        let client =
+            reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(15)).build().unwrap();
+        let fetch = |tag| install::release(&dir.0, "catalog", "org/repo", tag, &origin, &client);
+        for (tag, reason) in [
+            ("bad", "checksum mismatch"),
+            ("large", "too large"),
+            ("missing", "404"),
+            ("unsigned", "404"),
+        ] {
+            let err = fetch(tag).err().unwrap();
+            assert!(err.to_string().contains(reason), "{tag}: {err}");
+            assert!(!dir.0.join("plugins.lock").exists());
+            assert_eq!(dir.0.join(".downloads").read_dir().unwrap().count(), 0);
+        }
+        let asset = fetch("good").unwrap();
+        assert_eq!(asset, fs::read(binary()).unwrap());
+        let lock = fs::read_to_string(dir.0.join("plugins.lock")).unwrap();
+        assert!(lock.contains(&format!("{:x}", Sha256::digest(&asset))));
+        assert_eq!(fetch("good").unwrap(), asset);
+    })
+    .await;
+    server.abort();
+    let _ = server.await;
+    result.unwrap();
+}
+
+async fn verify_audio_request(listener: tokio::net::TcpListener, input: Input) {
+    use songbird::input::codecs::{get_codec_registry, get_probe};
+    let router = axum::Router::new().route(
+        "/sample.wav",
+        axum::routing::get(|| async {
+            // One second of silence, mono 8 kHz signed PCM.
+            let mut wav = b"RIFF".to_vec();
+            wav.extend(16_036u32.to_le_bytes());
+            wav.extend(b"WAVEfmt ");
+            wav.extend(16u32.to_le_bytes());
+            for n in [1u16, 1, 8000, 0, 16000, 0, 2, 16] {
+                wav.extend(n.to_le_bytes())
+            }
+            wav.extend(b"data");
+            wav.extend(16_000u32.to_le_bytes());
+            wav.resize(16_044, 0);
+            ([("content-type", "audio/wav")], wav)
+        }),
+    );
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let parsed = input.make_playable_async(get_codec_registry(), get_probe()).await;
+    task.abort();
+    let _ = task.await;
+    parsed.unwrap();
 }

@@ -6,11 +6,12 @@ edition.workspace = true
 [features]
 default = ["sdk"]
 sdk = []
-host = []
+host = ["dep:thiserror"]
 
 [dependencies]
 abi_stable = { version = "0.11", default-features = false }
 async-ffi = { version = "0.5", features = ["abi_stable"] }
+thiserror = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 futures-util.workspace = true

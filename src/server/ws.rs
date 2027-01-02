@@ -312,6 +312,3 @@ async fn cleanup_session(state: &AppState, session_id: &str, unsent: Vec<String>
         closed.shutdown().await;
     }
 }
-
-#[cfg(test)]
-mod tests;

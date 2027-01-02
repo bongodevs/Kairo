@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use kairo_core::track::codec::{SourcePayloadCodec, SourceTrackCodec, TrackCodecError};
 use kairo_core::track::{SourceData, TrackInfo};
+use kairo_plugin_api::{MAX_DATA, MAX_MESSAGE};
 use serde_json::{Map, Value};
 
 const MAGIC: &[u8; 5] = b"KPLG\x01";
@@ -34,9 +35,16 @@ impl SourcePayloadCodec for PluginCodec {
         let info_len = u32::try_from(info.len()).map_err(|_| TrackCodecError::FieldTooLong)?;
         let (kind, data): (u8, &[u8]) = match source_data {
             SourceData::None => (NONE, &[]),
-            SourceData::Opaque(data) if data.len() <= kairo_plugin_api::MAX_DATA => (OPAQUE, data),
+            SourceData::Opaque(data)
+                if data.len() <= MAX_DATA && std::str::from_utf8(data).is_ok() =>
+            {
+                (OPAQUE, data)
+            }
             _ => return Err(TrackCodecError::WrongSourceData),
         };
+        if 4 + info.len() + data.len() > MAX_MESSAGE {
+            return Err(TrackCodecError::FieldTooLong);
+        }
         let mut payload = Vec::with_capacity(MAGIC.len() + 5 + info.len() + data.len());
         payload.extend_from_slice(MAGIC);
         payload.push(kind);
@@ -55,7 +63,7 @@ impl SourcePayloadCodec for PluginCodec {
             return Err(TrackCodecError::WrongSourceData);
         };
         let (&kind, payload) = payload.split_first().ok_or(TrackCodecError::Truncated)?;
-        if payload.len() > kairo_plugin_api::MAX_MESSAGE {
+        if payload.len() > MAX_MESSAGE {
             return Err(TrackCodecError::FieldTooLong);
         }
         let (length, payload) = payload.split_at_checked(4).ok_or(TrackCodecError::Truncated)?;
@@ -66,10 +74,7 @@ impl SourcePayloadCodec for PluginCodec {
             serde_json::from_slice(info).map_err(|_| TrackCodecError::WrongSourceData)?;
         let source_data = match kind {
             NONE if data.is_empty() => SourceData::None,
-            OPAQUE
-                if data.len() <= kairo_plugin_api::MAX_DATA
-                    && std::str::from_utf8(data).is_ok() =>
-            {
+            OPAQUE if data.len() <= MAX_DATA && std::str::from_utf8(data).is_ok() => {
                 SourceData::Opaque(Arc::from(data))
             }
             _ => return Err(TrackCodecError::WrongSourceData),

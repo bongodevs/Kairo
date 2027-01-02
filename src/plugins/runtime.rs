@@ -1,3 +1,4 @@
+use super::source::validate_headers;
 use crate::utils::locked;
 use kairo_plugin_api::{
     Failure, HttpRequest, HttpResponse, MAX_MESSAGE,
@@ -28,6 +29,7 @@ impl Http for Host {
                 "HEAD" => reqwest::Method::HEAD,
                 _ => return Err("unsupported HTTP method".into()),
             };
+            validate_headers(&input.headers)?;
             let mut request = client.request(method, input.url);
             for (name, value) in input.headers {
                 request = request.header(name, value);
@@ -89,11 +91,15 @@ impl Runtime {
             .clone()
             .ok_or_else(|| Failure::Unavailable("plugin stopped".into()))?;
         let probe = locked(&self.health).enter()?;
-        let mut attempt = Attempt { health: &self.health, probe, failed: true };
+        let mut attempt = Attempt { health: &self.health, probe, outcome: Outcome::Ignored };
         let result = timeout(Duration::from_secs(15), f(&instance))
             .await
             .unwrap_or_else(|_| Err(Failure::Unavailable("plugin timeout".into())));
-        attempt.failed = matches!(result, Err(Failure::Unavailable(_)));
+        attempt.outcome = match &result {
+            Ok(_) => Outcome::Success,
+            Err(Failure::Rejected(_)) => Outcome::Ignored,
+            Err(Failure::Unavailable(_)) => Outcome::Fault,
+        };
         result
     }
     pub async fn stop(&self) {
@@ -102,6 +108,13 @@ impl Runtime {
         let instance = locked(&self.instance).take();
         let _ = tokio::task::spawn_blocking(move || drop(instance)).await;
     }
+}
+
+#[derive(Clone, Copy)]
+enum Outcome {
+    Success,
+    Fault,
+    Ignored,
 }
 
 #[derive(Default)]
@@ -119,16 +132,19 @@ impl Health {
         self.probing = self.until.is_some();
         Ok(self.probing)
     }
-    fn finish(&mut self, probe: bool, failed: bool) {
+    fn finish(&mut self, probe: bool, outcome: Outcome) {
         if !probe && self.until.is_some() {
             return;
         }
-        if !failed {
-            *self = Self::default();
-            return;
-        }
         self.probing = false;
-        self.failures = self.failures.saturating_add(1);
+        match outcome {
+            Outcome::Ignored => return,
+            Outcome::Success => {
+                *self = Self::default();
+                return;
+            }
+            Outcome::Fault => self.failures = self.failures.saturating_add(1),
+        }
         if self.failures >= 5 {
             self.until = Some(Instant::now() + Duration::from_secs(10));
         }
@@ -139,11 +155,11 @@ impl Health {
 struct Attempt<'a> {
     health: &'a Mutex<Health>,
     probe: bool,
-    failed: bool,
+    outcome: Outcome,
 }
 impl Drop for Attempt<'_> {
     fn drop(&mut self) {
-        locked(self.health).finish(self.probe, self.failed);
+        locked(self.health).finish(self.probe, self.outcome);
     }
 }
 
@@ -152,12 +168,15 @@ fn one_probe_restores_service() {
     let mut h = Health::default();
     for _ in 0..5 {
         assert!(h.enter().is_ok());
-        h.finish(false, true)
+        h.finish(false, Outcome::Ignored);
+        h.finish(false, Outcome::Fault);
     }
     assert!(h.enter().is_err());
     h.until = Some(Instant::now());
     assert!(h.enter().unwrap());
     assert!(h.enter().is_err());
-    h.finish(true, false);
+    h.finish(true, Outcome::Ignored);
+    assert!(h.enter().unwrap());
+    h.finish(true, Outcome::Success);
     assert!(!h.enter().unwrap());
 }

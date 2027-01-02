@@ -87,7 +87,11 @@ impl AudioSource for Adapter {
 fn validate(ctx: &SourceContext, media: &api::Media) -> Result<(), String> {
     let url = Url::parse(&media.url).map_err(|e| e.to_string())?;
     ctx.http().validate_url(&url).map_err(|e| e.to_string())?;
-    for (name, value) in &media.headers {
+    validate_headers(&media.headers)
+}
+
+pub(super) fn validate_headers(headers: &api::Headers) -> Result<(), String> {
+    for (name, value) in headers {
         let key = HeaderName::from_bytes(name.as_bytes()).map_err(|e| e.to_string())?;
         if matches!(
             key.as_str(),

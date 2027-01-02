@@ -85,7 +85,12 @@ Start a new **3.0** contract for the changed initialization and capability model
 
 ### 1a. SDK, config, loading and additive sources
 
-**Implemented and verified on Linux x86_64.** All 75 workspace tests passed. With no plugins, local WAV loading, encoded bytes and decoding matched dev. The info response matched after excluding build and Git metadata. Startup discovery and explicit loading both worked with the separately built catalog plugin. Preserve that binary for PR 2. The SHA-256 of this debug build is `8ca8120b01fb99e71c0f2b2c095f70b1719ce7063ee1c85e0cf5687e3a72fc72`. Rebuilds can have different digests.
+**Reviewed on Linux x86_64.** With no plugins, local WAV loading, encoded bytes and decoding matched dev. The info response matched after excluding build and Git metadata. See [the catalog walkthrough](examples/catalog/README.md) for Discord playback.
+
+**Compatibility fixture.** Keep `examples/catalog/abi-3.0` frozen at the SDK and catalog sources from `9a562c8`. CI checks the inputs against SHA256SUMS. The workspace test builds them with their own lockfile and target directory, loads the result on the current host, round-trips a track, opens a loopback WAV and checks shutdown and the unchanged binary digest. A future SDK needs its own fixture. The current host still speaks 3.0. Cross-minor binary testing waits for 3.1.
+
+**Review findings.** The first test depended on local artifacts and release downloads lacked a server fixture. Loopback tests now cover a verified release, a cache hit, bad checksum, oversized stream and missing asset or checksum. The review also fixed JSON limits during serialization, payload validation, header checks, initialization error disclosure, breaker accounting and startup marker cleanup. Opaque data in 3.0 is a UTF-8 string of at most 4096 bytes. Quarantine tests simulate an interrupted startup. Live release hosting, Discord audio and other platforms remain manual checks.
+
 
 Implement the ABI 3.0 SDK and host described above. Reject the `replaces` key during config parsing, even when empty. Plugins can register only new source names.
 
