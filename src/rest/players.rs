@@ -137,6 +137,7 @@ pub(crate) async fn destroy_player(
         return (StatusCode::NOT_FOUND, "Session not found").into_response();
     }
     if let Some(player) = state.sessions.remove_player(&session_id, guild_id) {
+        player.stop().await;
         player.shutdown().await;
     }
     StatusCode::NO_CONTENT.into_response()
@@ -186,11 +187,6 @@ pub(crate) async fn update_player(
         && end_time <= 0
     {
         return (StatusCode::BAD_REQUEST, "End time must be greater than 0").into_response();
-    }
-    if let Some(volume) = body.volume
-        && volume > 1000
-    {
-        return (StatusCode::BAD_REQUEST, "Volume must be between 0 and 1000").into_response();
     }
 
     let parsed_filters = if let Some(filters) = body.filters {

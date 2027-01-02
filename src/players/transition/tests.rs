@@ -331,6 +331,26 @@ async fn crossfade_disabled_without_gapless_only_emits_outgoing_end() {
 }
 
 #[tokio::test]
+async fn seek_without_voice_connection_does_not_hang() {
+    let (player, _rx, _active) = player_with_track().await;
+    tokio::time::timeout(Duration::from_secs(4), player.seek(3_000))
+        .await
+        .expect("seek must not wait for a voice connection")
+        .unwrap();
+    assert_eq!(player.snapshot().await.position, 3_000);
+}
+
+#[tokio::test]
+async fn stop_clears_the_track_and_emits_one_end_before_returning() {
+    let (player, mut rx, first) = player_with_track().await;
+    player.stop().await;
+    assert!(player.snapshot().await.track.is_none());
+    assert_event(&mut rx, "TrackEndEvent", "first", Some("stopped"));
+    player.handle_track_end(first.generation, &first.track, &first.end_emitted, "stopped").await;
+    assert_no_event(&mut rx, "stop emitted a duplicate end");
+}
+
+#[tokio::test]
 async fn stop_seek_replacement_and_cleanup_close_announced_fade_once() {
     for (reason, operation) in [("stopped", 0u8), ("replaced", 1), ("replaced", 2), ("cleanup", 3)]
     {

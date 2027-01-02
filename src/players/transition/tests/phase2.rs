@@ -317,8 +317,9 @@ async fn manual_fade_zero_duration_respects_stop_play_and_open_failure() {
         .run_manual_fade(first.clone(), make_track("second"), None, 0, CrossfadeCurve::Linear)
         .await
         .unwrap();
+    assert_event(&mut rx, "TrackEndEvent", "first", Some("stopped"));
     assert_no_event(&mut rx, "stopped track must not emit gapless or restart");
-    assert_eq!(locked(&player.current).as_ref().unwrap().generation, first.generation);
+    assert!(locked(&player.current).is_none());
 
     // Case B: open_input failure must not emit gapless end before opening succeeds.
     let mut sources = SourceRegistry::new(
