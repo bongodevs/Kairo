@@ -1,6 +1,7 @@
 pub(crate) mod error;
 pub(crate) mod players;
 pub(crate) mod routes;
+pub(crate) mod streams;
 pub(crate) mod tracks;
 
 use std::net::SocketAddr;
@@ -61,7 +62,9 @@ pub(crate) async fn request_log_middleware(
     );
     let log_enabled = state.request_log.enabled;
     let path = if log_enabled { req.uri().path().to_owned() } else { String::new() };
-    let query = (log_enabled && state.request_log.include_query_string)
+    // A stream's audio URL carries its access token in the query.
+    let secret_query = req.uri().path().starts_with("/v4/streams/");
+    let query = (log_enabled && state.request_log.include_query_string && !secret_query)
         .then(|| req.uri().query().map(str::to_owned))
         .flatten();
     let remote = (log_enabled && state.request_log.include_client_info)

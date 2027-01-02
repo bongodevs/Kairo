@@ -2065,6 +2065,7 @@ dependencies = [
  "kairo-plugin-api",
  "kairo-sources",
  "reqwest 0.13.5",
+ "rubato",
  "rustls 0.23.46",
  "rustls-rustcrypto",
  "semver",

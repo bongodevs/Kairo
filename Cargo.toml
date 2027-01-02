@@ -55,6 +55,7 @@ async-trait.workspace = true
 axum.workspace = true
 futures-util.workspace = true
 getrandom = "0.3"
+rubato = "0.16"
 kairo-core.workspace = true
 kairo-filter.workspace = true
 kairo-sources.workspace = true
