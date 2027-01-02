@@ -12,7 +12,6 @@ pub mod flowerytts;
 pub mod gaana;
 pub mod getyarn;
 pub mod instagram;
-pub mod jiosaavn;
 pub mod lyrics;
 pub mod mixcloud;
 pub mod nico;
@@ -149,7 +148,6 @@ impl SourceRegistry {
             .map(Arc::new);
 
         self.mount("youtube", enabled, |ctx| youtube::build(cfg, ctx))?;
-        self.mount("jiosaavn", enabled, |ctx| jiosaavn::build(cfg, ctx))?;
         self.mount_arc("spotify", enabled, spotify_src.clone());
         self.mount("applemusic", enabled, |ctx| applemusic::build(cfg, ctx))?;
         self.mount_arc("deezer", enabled, deezer_src.clone());

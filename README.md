@@ -29,7 +29,7 @@ Enabled in [`config.toml`](config.toml) by default:
 - ✓ YouTube (`ytsearch:`, `ytmsearch:`) — resolved through [`kairo-yt-resolver`](https://github.com/bongodevs/kairo-yt-resolver) (`SABR`, `HLS`, `CDN`; set `[sources.youtube].resolverUrl` or `KAIRO_YT_RESOLVER_URL`)
 - ✓ Spotify (`spsearch:`, `sprec:`), Apple Music (`amsearch:`), Tidal (`tdsearch:`), Pandora (`pdsearch:`), Amazon Music (`azsearch:`) — metadata + mirror playback
 - ✓ Deezer (`dzsearch:`, `dzisrc:`) — plays via mirrors, or direct Blowfish with `masterDecryptionKey` and `arls` / `[sources.keysApi]`
-- ✓ JioSaavn (`jssearch:`), Gaana (`gnsearch:`), SoundCloud (`scsearch:`), Bandcamp (`bcsearch:`), Audius (`ausearch:`), Mixcloud (`mcsearch:`), Twitch
+- ✓ Gaana (`gnsearch:`), SoundCloud (`scsearch:`), Bandcamp (`bcsearch:`), Audius (`ausearch:`), Mixcloud (`mcsearch:`), Twitch
 - ✓ Bilibili, TikTok, Instagram, Reddit, Twitter/X, Vimeo, Telegram, HTTP
 
 Disabled until configured:
@@ -39,6 +39,12 @@ Disabled until configured:
 - Yandex Music (`ymsearch:`) — `token` ([music.yandex.ru](https://music.yandex.ru))
 - VK Music (`vksearch:`) — `accessToken` ([vk.com](https://vk.com))
 - Local files — set `local = true` in `[kairo.sources]`
+
+### JioSaavn migration
+
+Install [kairo-sources-plugin 0.1.0-beta](https://github.com/bongodevs/kairo-sources-plugin/releases/tag/0.1.0-beta) as `plugins/sources.kai`. There is no macOS build. Gaana stays in core.
+Configure `[[plugin]]` with `name = "sources"` and `[plugin.config.jiosaavn]`, set `KAIRO_JIOSAAVN_SECRET_KEY` and restart.
+Remove `source:jiosaavn` from `replaces` or Kairo will skip the plugin.
 
 ## Build from source
 

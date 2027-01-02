@@ -2121,7 +2121,6 @@ dependencies = [
  "base64 0.22.1",
  "blowfish",
  "cbc",
- "des",
  "futures-util",
  "hex",
  "hmac 0.12.1",

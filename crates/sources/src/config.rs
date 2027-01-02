@@ -51,11 +51,7 @@ impl std::fmt::Debug for SourcesConfig {
 impl Default for SourcesConfig {
     fn default() -> Self {
         Self {
-            mirrors: vec![
-                String::from("ytsearch:\"%ISRC%\""),
-                String::from("ytsearch:%QUERY%"),
-                String::from("jssearch:%QUERY%"),
-            ],
+            mirrors: vec![String::from("ytsearch:\"%ISRC%\""), String::from("ytsearch:%QUERY%")],
             extra: BTreeMap::new(),
         }
     }

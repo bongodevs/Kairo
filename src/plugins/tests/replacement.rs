@@ -11,23 +11,36 @@ use std::{
     },
 };
 
+// Same bytes from dev 936ac70 and Phase 1b with synthetic metadata.
+const LEGACY: &str = "QAAAZgMAB0ZpeHR1cmUADlVua25vd24gYXJ0aXN0AAAAAAAAA+gABXNvbmcxAAAAAAAIamlvc2Fhdm4AAAAAAQAfaHR0cHM6Ly9leGFtcGxlLm9yZy9wcmV2aWV3LndhdgAAAAAAAAAAAA==";
 const SONG: &str = "https://www.jiosaavn.com/song/test/id";
 const LIST: &str = "https://www.jiosaavn.com/s/playlist/test/id";
+
+#[tokio::test]
+async fn missing_plugin_preserves_old_tracks() {
+    let cfg = Config::default();
+    let reg = registry(&cfg);
+    let codecs = TrackCodecs::new();
+    let track = decode_track(LEGACY, &codecs).unwrap();
+    assert_eq!(encode_track(&track, &codecs).unwrap().encoded, LEGACY);
+    assert!(reg.open_input(&track).await.err().unwrap().contains("unknown source"));
+    assert_eq!(reg.source_for_identifier(SONG), Some("http"));
+}
 
 #[tokio::test]
 async fn invalid_replacement_leaves_builtin_in_place() {
     let dir = Fixture::new();
     let mut cfg = dir.config("");
-    cfg.plugin[0].replaces.push("source:jiosaavn".into());
+    cfg.plugin[0].replaces.push("source:bandcamp".into());
     let (plugins, sources, _) = Plugins::start(&cfg, registry(&cfg)).await.unwrap();
     assert!(plugins.versions.is_empty());
-    assert_eq!(sources.source_for_identifier(SONG), Some("jiosaavn"));
+    assert!(sources.active_builtin("bandcamp").is_some());
     let mut manifest: kairo_plugin_api::Manifest = serde_json::from_value(json!({
-        "name":"catalog","version":"1.0.0","sources":[{"name":"jiosaavn","prefixes":["jssearch:"]}]
+        "name":"catalog","version":"1.0.0","sources":[{"name":"bandcamp","prefixes":["bcsearch:"]}]
     }))
     .unwrap();
     assert!(loader::validate(&cfg.plugin[0], &manifest, &sources, &[]).is_ok());
-    cfg.kairo.sources = toml::from_str("jiosaavn=false").unwrap();
+    cfg.kairo.sources = toml::from_str("bandcamp=false").unwrap();
     assert!(loader::validate(&cfg.plugin[0], &manifest, &registry(&cfg), &[]).is_err());
     manifest.sources[0].name = "spotify".into();
     assert!(loader::validate(&cfg.plugin[0], &manifest, &sources, &[]).is_err());
@@ -101,12 +114,8 @@ async fn jiosaavn_replay() {
         r#"
         [sources]
         mirrors=["fixture:%QUERY%"]
-        [sources.jiosaavn]
-        endpoint="{origin}/api"
-        secretKey="12345678"
         [[plugin]]
         name="sources"
-        replaces=["source:jiosaavn"]
         [plugin.config.jiosaavn]
         endpoint="{origin}/api"
         secretKey="12345678"
@@ -125,15 +134,12 @@ async fn jiosaavn_replay() {
         plugins.stop().await;
         return;
     }
-    let builtin = registry(&cfg);
-    let LoadOutcome::Track(old) = builtin.load(SONG).await else { panic!("builtin load") };
-    let legacy = encode_track(&old, &TrackCodecs::new()).unwrap().encoded;
+    let old = decode_track(LEGACY, &TrackCodecs::new()).unwrap();
     let (plugins, sources, codecs) = Plugins::start(&cfg, registry(&cfg)).await.unwrap();
     assert_eq!(plugins.versions[0].0, "sources");
-    assert_eq!(sources.source_names(), builtin.source_names());
-    assert_ne!(sources.source_for_identifier("jssearch:"), Some("jiosaavn"));
+    assert_eq!(sources.source_for_identifier(SONG), Some("jiosaavn"));
     assert!(sources.load_search("jssearch:test", SearchTypes::ALL).await.unwrap().is_none());
-    play(&sources, &codecs, &legacy).await;
+    play(&sources, &codecs, LEGACY).await;
     for query in ["jssearch:test", "jiosaavn:test"] {
         assert!(matches!(sources.load(query).await,LoadOutcome::Search(t) if t.len()==1));
     }
@@ -147,6 +153,12 @@ async fn jiosaavn_replay() {
     play(&sources, &codecs, &preview).await;
     play(&sources, &codecs, &fresh).await;
     assert_eq!(details.load(Ordering::SeqCst), 2);
+    let mut info = old.info().unwrap().clone();
+    info.source_name = "spotify".into();
+    let metadata = TrackBuilder::new(old.reference().clone(), info).build();
+    let mirrors = ["jssearch:%QUERY%".into()];
+    let resolved = sources.resolve_mirror(&metadata, &mirrors).await.unwrap();
+    assert_eq!(resolved.info().unwrap().source_name, "jiosaavn");
     plugins.stop().await;
     assert!(matches!(sources.load(SONG).await, LoadOutcome::Error { .. }));
     let replay = fresh.clone();
@@ -168,6 +180,7 @@ async fn jiosaavn_replay() {
         opts.insert("directFallback".into(), fallback.into());
         let (plugins, mut reg, codecs) = Plugins::start(&cfg, registry(&cfg)).await.unwrap();
         assert_eq!(plugins.versions.len(), 1);
+        assert!(reg.resolve_mirror(&metadata, &mirrors).await.is_err());
         play(&reg, &codecs, &preview).await;
         if fallback {
             play(&reg, &codecs, &fresh).await;
@@ -180,15 +193,21 @@ async fn jiosaavn_replay() {
             TrackBuilder::new(old.reference().clone(), info).build(),
             format!("{origin}/sample.wav"),
         )));
-        play(&reg, &codecs, &legacy).await;
+        play(&reg, &codecs, LEGACY).await;
         plugins.stop().await;
     }
     assert_eq!(details.load(Ordering::SeqCst), 4);
+    cfg.plugin[0].replaces.push("source:jiosaavn".into());
+    let (plugins, _, _) = Plugins::start(&cfg, registry(&cfg)).await.unwrap();
+    assert!(plugins.versions.is_empty());
     cfg.plugin.clear();
     let (_, reg, codecs) = Plugins::start(&cfg, registry(&cfg)).await.unwrap();
-    for encoded in [legacy, fresh, preview] {
-        play(&reg, &codecs, &encoded).await;
+    assert!(reg.resolve_mirror(&metadata, &mirrors).await.is_err());
+    for encoded in [LEGACY, &fresh, &preview] {
+        let track = decode_track(encoded, &codecs).unwrap();
+        assert_eq!(encode_track(&track, &codecs).unwrap().encoded, encoded);
+        assert!(reg.open_input(&track).await.err().unwrap().contains("unknown source"));
     }
-    assert_eq!(details.load(Ordering::SeqCst), 6);
+    assert_eq!(details.load(Ordering::SeqCst), 4);
     server.abort();
 }

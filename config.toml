@@ -35,7 +35,6 @@ sessionTimeout = 60
 http = true
 local = false
 youtube = true
-jiosaavn = true
 spotify = true
 gaana = true
 
@@ -49,9 +48,9 @@ gaana = true
 
 # Mirror resolution order (`%ISRC%`, `%QUERY%`) for metadata-only sources (per-source override: `[sources.<name>].mirrors`).
 [sources]
-mirrors = ['ytsearch:"%ISRC%"', "ytsearch:%QUERY%", "jssearch:%QUERY%"]
+mirrors = ['ytsearch:"%ISRC%"', "ytsearch:%QUERY%"]
 # Optional Deezer ISRC mirror (requires `masterDecryptionKey` + `arls`/`keysApi` in `[sources.deezer]`):
-# mirrors = ["dzisrc:%ISRC%", 'ytsearch:"%ISRC%"', "ytsearch:%QUERY%", "jssearch:%QUERY%"]
+# mirrors = ["dzisrc:%ISRC%", 'ytsearch:"%ISRC%"', "ytsearch:%QUERY%"]
 
 # Only sources with proxy.enabled = true use the shared HTTP(S) proxy.
 # For a separate proxy, replace the provider's proxy line with e.g.
@@ -84,13 +83,6 @@ allowSearch = true
 allowDirectVideoIds = true
 allowDirectPlaylistIds = true
 playlistLoadLimit = 6
-
-# Direct JioSaavn source configuration (set `secretKey` for direct full-track DES decryption).
-[sources.jiosaavn]
-proxy = { enabled = false }
-enabled = true
-# secretKey = "12345678"
-artistTopTracks = 20
 
 # Gaana source (`gaana.com/{song,album,playlist,artist}` URLs and `gnsearch:`), plays via HLS.
 [sources.gaana]
