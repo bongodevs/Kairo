@@ -23,6 +23,7 @@ pub(crate) async fn render_prometheus(state: &AppState) -> String {
     let mut out = String::with_capacity(4096);
     write_system(&mut out, state.cores, &sys, uptime);
     write_server(&mut out, sessions_open, sessions_paused, m);
+    write_streams(&mut out, state.streams.active_count(), m);
     write_players(&mut out, players, playing_players, &summary, m);
     write_voice(&mut out, &summary, &sched, &worker_stats, m);
     write_sources(&mut out, &summary, m);
@@ -45,6 +46,18 @@ fn write_system(out: &mut String, cores: u32, sys: &SystemSample, uptime: u64) {
     metric(out, "kairo_system_memory_total_bytes", "gauge", sys.system_total_bytes);
     metric(out, "kairo_system_memory_used_bytes", "gauge", sys.system_used_bytes);
     metric(out, "kairo_process_open_fds", "gauge", sys.open_fds);
+}
+
+fn write_streams(out: &mut String, active: usize, m: &AppMetrics) {
+    metric(out, "kairo_streams_active", "gauge", active);
+    for (name, value) in [
+        ("kairo_streams_created_total", &m.streams_created),
+        ("kairo_stream_frames_total", &m.stream_frames),
+        ("kairo_stream_backpressure_total", &m.stream_backpressure),
+        ("kairo_streams_dropped_total", &m.streams_dropped),
+    ] {
+        metric(out, name, "counter", value.load(Ordering::Relaxed));
+    }
 }
 
 fn write_server(out: &mut String, open: usize, paused: usize, m: &AppMetrics) {

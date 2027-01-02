@@ -59,6 +59,9 @@ const KNOWN_ROUTES: &[&str] = &[
     "/v4/routeplanner/status",
     "/v4/routeplanner/free/address",
     "/v4/routeplanner/free/all",
+    "/v4/streams",
+    "/v4/streams/{id}",
+    "/v4/streams/{id}/audio",
     "/v4/websocket",
     "/metrics",
     "unmatched",
@@ -210,6 +213,10 @@ impl FrameWindow {
 }
 
 pub(crate) struct AppMetrics {
+    pub(crate) streams_created: AtomicU64,
+    pub(crate) stream_frames: AtomicU64,
+    pub(crate) stream_backpressure: AtomicU64,
+    pub(crate) streams_dropped: AtomicU64,
     pub(crate) loadtracks: Mutex<BTreeMap<(&'static str, &'static str), u64>>,
     pub(crate) http_requests: Mutex<BTreeMap<(&'static str, u16), u64>>,
     pub(crate) ws_connections: [AtomicU64; 2],
@@ -231,6 +238,10 @@ pub(crate) struct AppMetrics {
 impl Default for AppMetrics {
     fn default() -> Self {
         Self {
+            streams_created: AtomicU64::new(0),
+            stream_frames: AtomicU64::new(0),
+            stream_backpressure: AtomicU64::new(0),
+            streams_dropped: AtomicU64::new(0),
             loadtracks: Mutex::new(BTreeMap::new()),
             http_requests: Mutex::new(BTreeMap::new()),
             ws_connections: [const { AtomicU64::new(0) }; 2],
@@ -292,6 +303,22 @@ impl AppMetrics {
         let region = voice_region(endpoint).to_ascii_lowercase();
         let result = if ok { "ok" } else { "error" };
         *locked(&self.voice_connects).entry((region, result)).or_insert(0) += 1;
+    }
+
+    pub(crate) fn record_stream_created(&self) {
+        self.streams_created.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_stream_frame(&self) {
+        self.stream_frames.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_stream_backpressure(&self) {
+        self.stream_backpressure.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_stream_dropped(&self) {
+        self.streams_dropped.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(crate) fn record_voice_disconnect(&self, code: u16, by_remote: bool) {
