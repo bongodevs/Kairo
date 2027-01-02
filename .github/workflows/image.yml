@@ -67,6 +67,28 @@ jobs:
           path: target/${{ matrix.target }}/release/kairo
           if-no-files-found: error
 
+  release-assets:
+    name: Linux release assets
+    if: github.event_name == 'release'
+    needs: linux
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: bin/linux
+
+      - name: Attach binaries and checksums to the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          install -m 755 bin/linux/amd64/kairo kairo-linux-amd64
+          install -m 755 bin/linux/arm64/kairo kairo-linux-arm64
+          sha256sum kairo-linux-amd64 kairo-linux-arm64 > SHA256SUMS
+          gh release upload "$RELEASE_TAG" kairo-linux-amd64 kairo-linux-arm64 SHA256SUMS --repo "$GITHUB_REPOSITORY"
+
   docker:
     name: Docker image
     needs: linux
