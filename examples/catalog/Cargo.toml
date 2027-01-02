@@ -1,0 +1,13 @@
+[package]
+name = "catalog"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+kairo-plugin-api = { path = "../../crates/kairo-plugin-api" }
+serde_json.workspace = true
+abi_stable = { version = "0.11", default-features = false }

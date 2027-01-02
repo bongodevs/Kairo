@@ -37,6 +37,7 @@ pub(crate) struct AppState {
     pub(crate) cores: u32,
     pub(crate) cpu: Arc<CpuSampler>,
     pub(crate) voice_policy: Arc<kairo_sources::outbound::VoicePolicy>,
+    pub(crate) plugins: Arc<crate::plugins::Plugins>,
     pub(crate) sources: Arc<SourceRegistry>,
     pub(crate) codecs: Arc<TrackCodecs>,
     pub(crate) filter_policy: FilterPolicy,
@@ -58,14 +59,13 @@ impl AppState {
     pub(crate) async fn from_config(config: &Config) -> anyhow::Result<Self> {
         let _ = rustls_rustcrypto::provider().install_default();
         config.validate()?;
-        let codecs = TrackCodecs::new();
-        let sources = Arc::new(SourceRegistry::with_media(
+        let sources = SourceRegistry::with_media(
             &config.kairo.sources,
             &config.sources,
             &config.lyrics,
             config.kairo.voice_connect_timeout(),
             &config.kairo.outbound.media,
-        )?);
+        )?;
         let route_planner = RoutePlanner::build(config.kairo.ratelimit.as_ref())?.map(Arc::new);
 
         let metrics_endpoint = if config.metrics.prometheus.enabled {
@@ -85,16 +85,17 @@ impl AppState {
             .map(|n| u32::try_from(n.get()).unwrap_or(u32::MAX))
             .unwrap_or(1);
 
+        let voice_policy = kairo_sources::outbound::VoicePolicy::new(&config.kairo.outbound.voice)
+            .map_err(anyhow::Error::msg)?;
+        let (plugins, sources, codecs) = crate::plugins::Plugins::start(config, sources).await?;
         Ok(Self {
             password: config.kairo.password.clone().filter(|p| !p.is_empty()),
             start: Instant::now(),
             cores,
             cpu: Arc::new(CpuSampler::new()),
-            voice_policy: Arc::new(
-                kairo_sources::outbound::VoicePolicy::new(&config.kairo.outbound.voice)
-                    .map_err(anyhow::Error::msg)?,
-            ),
-            sources,
+            voice_policy: Arc::new(voice_policy),
+            plugins: Arc::new(plugins),
+            sources: Arc::new(sources),
             codecs: Arc::new(codecs),
             filter_policy: FilterPolicy::configured(&config.kairo.filters),
             default_crossfade: config.crossfade.to_engine(),
@@ -168,8 +169,8 @@ pub async fn serve(
         .parse()
         .with_context(|| format!("invalid bind address {:?}", config.server.address))?;
     let addr = SocketAddr::new(ip, config.server.port);
-    let state = AppState::from_config(config).await?;
     let listener = TcpListener::bind(addr).await.with_context(|| format!("bind {addr}"))?;
+    let state = AppState::from_config(config).await?;
     tracing::info!(%addr, http2 = config.server.http2.enabled, "listening");
 
     let app = router(state.clone());
@@ -221,13 +222,19 @@ pub async fn serve(
             let _ = shutdown_rx.wait_for(|&v| v).await;
         });
 
+    let server = std::future::IntoFuture::into_future(server);
+    tokio::pin!(server);
     let result = tokio::select! {
-        res = server => res.map_err(anyhow::Error::from),
-        _ = tokio::time::sleep(Duration::from_secs(u64::MAX / 2)) => Ok(()),
+        res = &mut server => res,
+        _ = tokio::time::sleep(Duration::from_secs(60)), if !state.plugins.versions.is_empty() => {
+            state.plugins.disarm().await;
+            server.await
+        }
     };
 
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, state.sessions.shutdown_all()).await;
-    result
+    state.plugins.stop().await;
+    result.map_err(Into::into)
 }
 
 async fn wait_for_signal() {

@@ -1,0 +1,15 @@
+# Frozen build inputs from 9a562c8. Keep this workspace independent of the host.
+[workspace]
+resolver = "2"
+members = ["crates/kairo-plugin-api", "examples/catalog"]
+
+[workspace.package]
+edition = "2024"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
