@@ -5,3 +5,5 @@
 target/
 /config.local.toml
 /plugins/*
+/AGENTS.md
+/CLAUDE.md
