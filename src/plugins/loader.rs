@@ -79,7 +79,7 @@ impl Plugins {
             timeout: Duration::from_millis(config.plugins.http_timeout_ms),
         };
         let runtime = Arc::new(Runtime::new(lib.init(host)?));
-        for source in &registrations {
+        for source in registrations {
             let original = sources.active_builtin(&source.name);
             if original.is_none() {
                 codecs.register(PluginCodec::new(&source.name))?;
@@ -89,18 +89,13 @@ impl Plugins {
                 runtime: runtime.clone(),
                 original,
             }));
+            claims.push(source);
         }
-        tracing::info!(
-            plugin = %entry.name,
-            %version,
-            sources = ?registrations.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
-            "plugin loaded"
-        );
-        claims.extend(registrations);
         self.versions.push((entry.name.clone(), version));
         self.active.push(runtime);
         locked(&self.markers).push(staged.marker);
         guard.0 = None;
+        tracing::info!(plugin = %entry.name, "plugin loaded");
         Ok(())
     }
 

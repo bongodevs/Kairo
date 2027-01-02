@@ -2,7 +2,7 @@
 
 Design draft · [dev 936ac70](https://github.com/bongodevs/Kairo/tree/936ac70) · [plugin-systam d65f2bd](https://github.com/bongodevs/Kairo/tree/d65f2bd)
 
-**Register plugins once at startup. Keep playback on the existing path.** The target core has seven audio sources. Move the other providers to [kairo-sources-plugin](https://github.com/bongodevs/kairo-sources-plugin) in tested batches. The no-plugin parity checks in 1a and 1b describe the baseline before removals. After each cutover a server without plugins retains the remaining built-ins, track decoding, routes, filters, voice and Opus passthrough. It cannot play tracks owned by an absent provider. Keep discovery idle when there are no entries and no directory. No implicit download or installation.
+**Register plugins once at startup. Keep playback on the existing path.** Built-ins stay in Kairo. With no entries and no plugin directory, proceed as today without creating files, starting workers or adding middleware. With scanning disabled and no enabled entries, skip discovery entirely. Keep today's routing, track bytes, filter handling, Opus passthrough and empty `/v4/info.plugins`.
 
 ## What to keep small
 
@@ -81,7 +81,7 @@ Start a new **3.0** contract for the changed initialization and capability model
 3. Minor releases may add optional operations, defaulted fields and optional trailing prefix fields with checked access. Preserve existing field order, meanings, ownership and error semantics. Breaking changes require a new major. Keep the root module's package compatibility version stable within an ABI major, independent of SDK release numbers. Retain the loader's layout and version checks.
 4. Add the raw filter table as an optional prefix extension in PR 5. A source plugin built against 3.0 never needs that field. Never pass PCM through the async interface.
 
-## Plugin infrastructure in six pull requests
+## Six pull requests
 
 ### 1a. SDK, config, loading and additive sources
 
@@ -173,76 +173,6 @@ Plugin-side shims catch unwinding panics with `catch_unwind` before crossing the
 **Destruction.** Reserve one slot in a bounded retirement queue per instance before installation. Reject creation when capacity is exhausted. On replacement, disable, driver teardown or shutdown, the mixer transfers ownership through its reserved slot without waiting or allocating. Only the control worker calls destroy and releases plugin ownership. Move the complete owned state, including scratch and the plugin handle, through a nonblocking preallocated queue. Keep the receiver alive until all mixers stop, then drain and join before plugin shutdown. Never fall back to dropping on the mixer.
 
 **Tests.** Use a fixture for passthrough, variable blocks, short and long output, non-finite samples, panic and intermittent overruns. Verify window expiry, discarded output, instance isolation and aggregate timing across 16 guilds. Check zero steady-state allocations, destruction thread identity under saturation and teardown, and the unchanged 3.0 binary on the final host. Measure mixer time and memory against dev with effects off and on.
-
-## Source migration · Batch 1 only
-
-### Inventory and removal order
-
-Verified against [dev 936ac70, register_sources](https://github.com/bongodevs/Kairo/blob/936ac70/crates/sources/src/lib.rs#L127-L187). The registry has **30 audio source names, seven staying and 23 moving**. **None of the requested core sources is missing.** These are available implementations, not a promise that every server activates all 30. The [source flags](https://github.com/bongodevs/Kairo/blob/936ac70/crates/sources/src/config.rs) default on except for local. Provider settings and credentials can further restrict availability. Keep local opt-in. The internal `kairo` codec, lyrics providers, probes and HLS transport do not count as audio sources.
-
-Each numbered row group is a proposed batch of at most two providers. The last column gives the extra checks for that source. Every row also needs the common release checks below. A blocked provider stays built in even if its batch partner passes.
-
-| Source name | Decision | Behaviour to preserve |
-|---|---|---|
-| `bandcamp` | Stay | Track and album pages, search and direct MP3 |
-| `soundcloud` | Stay | Search, short links, direct and VOD HLS |
-| `twitch` | Stay | Live channel HLS and stream headers |
-| `vimeo` | Stay | Progressive and HLS selection |
-| `nico` | Stay | Niconico URLs, DOMAND and DMC playback |
-| `http` | Stay | URL fallback, probes, headers, range and seek |
-| `local` | Stay | Explicit enablement, filesystem policy and probes |
-| `jiosaavn` | Move 1 | First pilot. Preserve all four prefixes, previews, direct mode, mirrors and opt-in direct fallback |
-| `getyarn` | Move 2 | Clip URL matching and reopening page media |
-| `telegram` | Move 2 | Public post aliases and media refresh |
-| `flowerytts` | Move 3 | Exact `ftts://` grammar, text limits and overrides |
-| `instagram` | Move 3 | Page and GraphQL resolution, playback headers |
-| `audius` | Move 4 | Search, discovery and unconsumed redirect locations |
-| `tiktok` | Move 4 | Short-link redirects and playback headers |
-| `bilibili` | Move 5 | Short links, cookies and required media headers |
-| `qobuz` | Move 5 | Authentication, search, ISRC, recommendations and fresh media URLs |
-| `gaana` | Move 6 | Port the older plugin separately. Test missing transient metadata, direct and HLS playback |
-| `mixcloud` | Move 6 | Search, media resolution, HTTP and VOD HLS |
-| `reddit` | Move 7 | Redirects, direct and alternate audio selection, HLS fallback |
-| `twitter` | Move 7 | URL aliases, HTTP and VOD HLS |
-| `audiomack` | Move 8 | Signed requests, search, direct and HLS streams |
-| `tidal` | Move 9 | Catalog, mixes, recommendations and mirror playback |
-| `pandora` | Move 9 | Search, recommendations and mirror playback |
-| `amazonmusic` | Move 10 | Regional hosts, search and mirrors |
-| `applemusic` | Move 10 | Regions, preview, mirrors and categorized search |
-| `yandexmusic` | Move 11 | Token, direct playback, recommendations, categorized search and lyrics |
-| `vkmusic` | Move 11 | Access token, direct playback, recommendations, categorized search and lyrics |
-| `spotify` | Move 12 | Shared links, previews, ISRC enrichment, mirrors, categorized search and lyrics |
-| `deezer` | Move 13 | Credential-dependent modes, custom input, direct-to-mirror fallback, categorized search and lyrics |
-| `youtube` | Move 14 | Move last. Keep the default mirror backend available until resolver, search, lyrics, live and seek tests pass |
-
-**Batch 1.** JioSaavn requires [kairo-sources-plugin 0.1.0-beta](https://github.com/bongodevs/kairo-sources-plugin/releases/tag/0.1.0-beta). Gaana stays in core and is excluded from this plugin. The release has Linux x86_64, Linux ARM64 and Windows x86_64 assets. No macOS build is available. Register it as an additive source using the [migration example](README.md#jiosaavn-migration). Remove the old replacement declaration. Startup logs list each loaded plugin, its version and its registered sources.
-
-### Dependencies and ABI gates
-
-- **Routing.** [Dev dispatch](https://github.com/bongodevs/Kairo/blob/936ac70/crates/sources/src/lib.rs) uses the first matching source. Phase 1b borrows a live built-in matcher. After removal the plugin owns its manifest prefixes and hosts. No former-provider table is kept. URLs can reach HTTP when the plugin is absent.
-- **Mirrors.** [Dev's defaults](https://github.com/bongodevs/Kairo/blob/936ac70/config.toml) try `ytsearch:"%ISRC%"`, `ytsearch:%QUERY%`, then `jssearch:%QUERY%`. After batch 1 the default list contains only the two YouTube templates. Operators may add the third explicitly. Spotify, Apple Music, Tidal, Pandora and Amazon Music need playable backends for full tracks. Deezer can use mirrors without direct credentials. Preserve per-source templates, candidate ranking, self-exclusion, loop prevention and preview handling in the host. A mirror-mode JioSaavn plugin cannot itself serve as a direct backend, even with direct fallback. Verify at least one eligible backend for each enabled mirror-dependent source after every change. Warn when none exists. Never silently substitute a new search provider. Test missing YouTube, direct JioSaavn and an explicitly configured alternative before moving YouTube.
-- **Search.** Preserve ordinary identifier search through `/v4/loadtracks`. [Categorized search](https://github.com/bongodevs/Kairo/blob/936ac70/crates/sources/src/search.rs) is separate. Apple Music, Spotify, Deezer, Yandex Music, VK Music and YouTube implement it. YouTube supplies text suggestions for `ytsearch:`. ABI 3.0 has no categorized operation. Require a negotiated operation carrying requested types, track results, album, artist and playlist summaries, text and metadata. Test filtering, empty 204 and errors. Keep these six built-ins until their supported categories pass.
-- **Lyrics.** [The lyrics registry](https://github.com/bongodevs/Kairo/blob/936ac70/crates/sources/src/lyrics/mod.rs) holds shared Spotify, Deezer, Yandex Music and VK Music clients. These may be built for lyrics even when audio is off. Spotify lyrics also need the account cookie. YouTube Music lyrics use a separate client. Move these five integrations with their providers after Phase 2 grants and registration work, preserving independent toggles, lyrics-only startup, configured order, track-source priority, skip behaviour and fallback. Test the actual skip semantics on dev. It skips the priority attempt but the provider can still run in the ordered fallback. Keep standalone LRCLIB in place unless separately approved. It is a lyrics provider only.
-- **Host HTTP.** The current plugin receives one general media client and text request/response bodies. Retain provider-specific proxy selection, approved internal origins, redirect controls, repeated headers where needed, bounded binary responses and credential isolation. Add only the missing operations required by each batch. Test the configured HTTP deadline inside the operation deadline. Never pass the entire server config to the library. Keep provider credentials and refresh state with their owner.
-- **Media.** [ABI 3.0](crates/kairo-plugin-api/src/model.rs) returns a URL and headers for direct play, or declares source-wide mirror mode. It cannot select direct HTTP, VOD HLS, live HLS or a custom input per open. A preview URL heuristic does not solve this. Negotiate typed playback descriptions and host-owned streaming, seek, cancellation and header handling before HLS batches. Spotify needs optional pre-mirror ISRC enrichment. Deezer needs its key lease lifecycle, seekable transformed stream and direct-first fallback. Keep provider-specific work outside core. Do not route media bytes through JSON or the mixer.
-- **YouTube.** [The current manager](https://github.com/bongodevs/Kairo/blob/936ac70/crates/sources/src/youtube/manager.rs) calls an external resolver at `/v1/resolve` and `/v1/stream`. Retain the existing resolver, configured origin, same-origin token handling, relative URLs, headers, playlist limit and selected index. Its default loopback origin and 30-second resolver timeout need explicit host policy alongside the current 5-second HTTP and 15-second operation defaults. Preserve `ytsearch:`, `ytmsearch:`, raw video and playlist ID flags, short links and search toggles. Test direct, live HLS and SABR. SABR VOD requires reopening at `startMs` on seek, while live input must not seek. Include reconnect, expiry, suggestions, lyrics and use as another provider's mirror.
-
-Use ABI 3.1 for optional negotiated extensions where the frozen prefix permits. Schedule further compatible minors as needed. Keep 3.0 plugins loadable. A provider requiring an unsupported operation must fail registration with a named diagnostic before it displaces a working source. Test the frozen 3.0 catalog binary at each gate.
-
-### Track continuity and configuration
-
-1. **Before removal**, capture encoded examples from unmodified dev and the last built-in release, including previews, playlist entries, streams and nonzero positions. Save sanitized inputs and expected fields. Opt in with `replaces = ["source:name"]` and keep the target enabled. Verify the original matcher, slot and bytes. No two owners can claim the same source.
-2. **At removal**, drop the built-in registration and its provider-specific routing, metrics and defaults. The usual plugin checks apply. Only active built-ins can be replaced.
-3. **After removal**, new tracks use the additive plugin codec. For old tracks without the plugin envelope, try the existing extended track decoder. This works across providers without a list of former source names.
-4. **Replay and rollback.** Dispatch by decoded source name. Reopen by stable identifier and any persisted provider fields using a cold process. Resolve fresh media or credentials as needed, without a new user search or a warm cache. Preserve previews, stream flags, selected item and playback position where the corresponding format stores them. Test old and new tracks on the plugin-only build and new tracks on the preceding built-in release. Removing the plugin after cutover leaves decoding available. Restoring playback then requires reinstalling it or rolling back the server.
-5. **Operator transition.** Document the plugin settings, former flags and any changes to proxy behavior. Never copy provider credentials automatically. Remove obsolete replacement declarations before starting the new host.
-
-### Missing plugin and release checks
-
-- Document the required plugin version, supported platforms, configuration and rollback steps. Log failed plugin loads. An absent provider with no configured plugin produces no special warning.
-- Keep offline decoding available. A missing source returns the standard unknown-source error on playback. Advertise only loaded plugins and active sources in `/v4/info`.
-- **One removal decision per provider.** First publish a tested plugin build and run it against the still-present built-in. In a separate candidate build remove that provider and run the same checks before merging the removal. Require URL and negative routing cases, ordinary search, playlists and selection, applicable recommendations, categorized search and lyrics, direct and mirrored playback, preview, decoded audio frames, seek or live reconnect, restart, old-track replay and rollback. Use deterministic fixtures in CI and an authorized real playback check through Discord. A successful metadata response alone never qualifies.
-- Test missing, disabled, wrong-ABI and failed plugins, multi-provider failures, proxy isolation and a core-only launch after every batch. Compare the seven retained sources and their encoded bytes with dev. Run formatting, strict Clippy, workspace and plugin tests, TLS checks and dependency review. Remove only unused provider-specific config, modules and dependencies after all gates pass. Keep shared transports, probes, registry and codec support. An unsuccessful gate leaves that built-in in the release.
 
 ## Decisions and verification
 

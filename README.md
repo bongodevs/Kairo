@@ -42,23 +42,9 @@ Disabled until configured:
 
 ### JioSaavn migration
 
-JioSaavn requires [kairo-sources-plugin 0.1.0-beta](https://github.com/bongodevs/kairo-sources-plugin/releases/tag/0.1.0-beta) (ABI 3.0). This pre-release contains JioSaavn only. **Gaana remains built into Kairo and is absent from the plugin.** Downloads are available for Linux x86_64, Linux ARM64 and Windows x86_64. **There is no macOS build.** If you need JioSaavn on macOS, keep the previous Kairo build with the built-in provider.
-
-Before upgrading, download the matching `.kai` and `.kai.sha256` files. Verify the SHA-256 checksum before renaming the library. Stop Kairo, install the verified file as `plugins/sources.kai` in the server working directory, set `KAIRO_JIOSAAVN_SECRET_KEY` to your authorized eight-byte key and add this entry. After restarting, check `/v4/info` for `sources` version `0.1.0-beta` in `plugins` and `jiosaavn` in `sourceManagers`.
-
-```toml
-[[plugin]]
-name = "sources"
-
-[plugin.config.jiosaavn]
-mirror = false
-```
-
-**Remove `source:jiosaavn` from `replaces` before upgrading.** The loader skips a plugin that targets a missing built-in. Move `endpoint`, `artistTopTracks` and any explicit `secretKey` to the plugin table. Set `enabled = false` on the plugin entry to disable it. Old built-in flags no longer control the plugin. Plugin API requests use the shared host media client.
-
-With `mirror = false`, other sources can use JioSaavn by adding `jssearch:%QUERY%` to their mirror list. With `mirror = true`, full tracks use other mirrors and `directFallback = true` enables a direct retry. Previews stay direct.
-
-Without the plugin, Kairo has no JioSaavn routes or startup warning. URLs follow ordinary HTTP routing. Saved tracks still decode and need the plugin for playback.
+Install [kairo-sources-plugin 0.1.0-beta](https://github.com/bongodevs/kairo-sources-plugin/releases/tag/0.1.0-beta) as `plugins/sources.kai`. There is no macOS build. Gaana stays in core.
+Configure `[[plugin]]` with `name = "sources"` and `[plugin.config.jiosaavn]`, set `KAIRO_JIOSAAVN_SECRET_KEY` and restart.
+Remove `source:jiosaavn` from `replaces` or Kairo will skip the plugin.
 
 ## Build from source
 

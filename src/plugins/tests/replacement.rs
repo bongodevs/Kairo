@@ -35,13 +35,15 @@ async fn invalid_replacement_leaves_builtin_in_place() {
     let (plugins, sources, _) = Plugins::start(&cfg, registry(&cfg)).await.unwrap();
     assert!(plugins.versions.is_empty());
     assert!(sources.active_builtin("bandcamp").is_some());
-    let manifest = serde_json::from_value(json!({
+    let mut manifest: kairo_plugin_api::Manifest = serde_json::from_value(json!({
         "name":"catalog","version":"1.0.0","sources":[{"name":"bandcamp","prefixes":["bcsearch:"]}]
     }))
     .unwrap();
     assert!(loader::validate(&cfg.plugin[0], &manifest, &sources, &[]).is_ok());
     cfg.kairo.sources = toml::from_str("bandcamp=false").unwrap();
     assert!(loader::validate(&cfg.plugin[0], &manifest, &registry(&cfg), &[]).is_err());
+    manifest.sources[0].name = "spotify".into();
+    assert!(loader::validate(&cfg.plugin[0], &manifest, &sources, &[]).is_err());
 }
 
 fn encrypted(url: &str) -> String {
