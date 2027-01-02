@@ -3,8 +3,7 @@ name: Image
 on:
   push:
     branches: ["dev"]
-  release:
-    types: [published]
+    tags: ["v*"]
 
 permissions:
   contents: read
@@ -17,7 +16,6 @@ env:
 
 jobs:
   linux:
-    if: github.event_name == 'push' || startsWith(github.event.release.tag_name, 'v')
     name: Linux ${{ matrix.arch }}
     # Match the distroless cc-debian12 runtime glibc (2.36).
     runs-on: ubuntu-22.04
@@ -39,6 +37,15 @@ jobs:
           targets: ${{ matrix.target }}
 
       - uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Check release tag against the workspace version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "kairo").version')
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Expected tag v$version for this workspace"
+            exit 1
+          fi
 
       - uses: actions/cache@v4
         with:
@@ -66,28 +73,6 @@ jobs:
           name: ${{ matrix.arch }}
           path: target/${{ matrix.target }}/release/kairo
           if-no-files-found: error
-
-  release-assets:
-    name: Linux release assets
-    if: github.event_name == 'release'
-    needs: linux
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: bin/linux
-
-      - name: Attach binaries and checksums to the published release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          install -m 755 bin/linux/amd64/kairo kairo-linux-amd64
-          install -m 755 bin/linux/arm64/kairo kairo-linux-arm64
-          sha256sum kairo-linux-amd64 kairo-linux-arm64 > SHA256SUMS
-          gh release upload "$RELEASE_TAG" kairo-linux-amd64 kairo-linux-arm64 SHA256SUMS --repo "$GITHUB_REPOSITORY"
 
   docker:
     name: Docker image
@@ -123,7 +108,7 @@ jobs:
             type=ref,event=tag
             type=semver,pattern={{version}}
             type=sha,format=short
-            type=raw,value=latest,enable=${{ github.event_name == 'release' && !github.event.release.prerelease }}
+            type=raw,value=latest,enable=${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') }}
 
       - uses: docker/build-push-action@v6
         with:
@@ -135,3 +120,50 @@ jobs:
           provenance: false
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+
+  release:
+    name: Publish GitHub release
+    if: github.ref_type == 'tag'
+    needs: docker
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: bin/linux
+
+      - name: Prepare release notes and attach Linux builds before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if ! draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
+            gh release create "$tag" --verify-tag --draft --title "Kairo $tag" --generate-notes
+          elif [[ "$draft" != true ]]; then
+            echo "Release $tag is already published"
+            exit 0
+          fi
+
+          install -m 755 bin/linux/amd64/kairo kairo-linux-amd64
+          install -m 755 bin/linux/arm64/kairo kairo-linux-arm64
+          sha256sum kairo-linux-amd64 kairo-linux-arm64 > SHA256SUMS
+          gh release upload "$tag" kairo-linux-amd64 kairo-linux-arm64 SHA256SUMS --clobber
+
+          gh release view "$tag" --json body --jq '.body // ""' > notes.md
+          if ! grep -q '^## Install or upgrade[[:space:]]*$' notes.md; then
+            printf '\n' >> notes.md
+            IMAGE="${GITHUB_REPOSITORY,,}" VERSION="${tag#v}" envsubst < .github/install.md >> notes.md
+          fi
+
+          flags=()
+          if [[ "$tag" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release edit "$tag" --notes-file notes.md --draft=false "${flags[@]}"
