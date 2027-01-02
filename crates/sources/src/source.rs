@@ -23,6 +23,7 @@ pub enum LoadOutcome {
 #[derive(Clone)]
 pub struct SourceContext {
     config: crate::outbound::MediaConfig,
+    proxy: Option<reqwest::Url>,
     pub(crate) no_redirect: crate::outbound::MediaClient,
     http: crate::outbound::MediaClient,
     sb_http: HttpClient,
@@ -34,13 +35,24 @@ impl SourceContext {
         timeout: Duration,
         config: &crate::outbound::MediaConfig,
     ) -> Result<Self, crate::SourceConfigError> {
-        crate::outbound::context(timeout, config).map(|(http, no_redirect, sb_http)| Self {
-            config: config.clone(),
-            http,
-            no_redirect,
-            sb_http,
-            timeout,
-        })
+        Self::with_proxy(timeout, config, None)
+    }
+
+    pub(crate) fn with_proxy(
+        timeout: Duration,
+        config: &crate::outbound::MediaConfig,
+        proxy: Option<reqwest::Url>,
+    ) -> Result<Self, crate::SourceConfigError> {
+        crate::outbound::context(timeout, config, proxy.as_ref()).map(
+            |(http, no_redirect, sb_http)| Self {
+                proxy,
+                config: config.clone(),
+                http,
+                no_redirect,
+                sb_http,
+                timeout,
+            },
+        )
     }
     pub(crate) fn resolver(
         &self,
@@ -60,7 +72,7 @@ impl SourceContext {
                 crate::SourceConfigError::new("youtube", "invalid loopback address")
             })?],
         });
-        Self::new(self.timeout, &config)
+        Self::with_proxy(self.timeout, &config, self.proxy.clone())
     }
 
     #[must_use]

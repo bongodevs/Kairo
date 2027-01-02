@@ -32,7 +32,7 @@ impl Default for ProviderConfig {
 #[derive(Debug, Default, Deserialize)]
 pub struct NoOptions {}
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SourcesConfig {
     /// Default ordered mirror query templates (`%ISRC%`, `%QUERY%`, `%TITLE%`, `%AUTHOR%`).
@@ -40,6 +40,12 @@ pub struct SourcesConfig {
     /// Per-provider config tables (`[sources.<name>]`), parsed via `provider`.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+impl std::fmt::Debug for SourcesConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SourcesConfig").field("sources", &self.extra.keys()).finish_non_exhaustive()
+    }
 }
 
 impl Default for SourcesConfig {

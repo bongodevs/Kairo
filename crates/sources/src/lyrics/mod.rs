@@ -60,7 +60,8 @@ impl LyricsRegistry {
     pub(crate) fn build(
         cfg: &LyricsConfig,
         handles: SourceLyricsHandles,
-        ctx: &SourceContext,
+        youtube: &SourceContext,
+        lrclib: &SourceContext,
     ) -> Self {
         let mut providers: Vec<Arc<dyn LyricsProvider>> = Vec::new();
         if cfg.is_enabled("spotify")
@@ -70,7 +71,7 @@ impl LyricsRegistry {
             providers.push(Arc::new(SpotifyLyrics(src)));
         }
         if cfg.is_enabled("youtube") {
-            providers.push(Arc::new(youtube::YoutubeLyrics::new(ctx.http().clone())));
+            providers.push(Arc::new(youtube::YoutubeLyrics::new(youtube.http().clone())));
         }
         if cfg.is_enabled("deezer")
             && let Some(src) = handles.deezer
@@ -88,7 +89,7 @@ impl LyricsRegistry {
             providers.push(Arc::new(VkLyrics(src)));
         }
         if cfg.is_enabled("lrclib") {
-            providers.push(Arc::new(lrclib::LrcLibLyrics::new(ctx.http().clone())));
+            providers.push(Arc::new(lrclib::LrcLibLyrics::new(lrclib.http().clone())));
         }
         providers.sort_by_key(|p| cfg.priority_index(p.name()));
         tracing::info!(
