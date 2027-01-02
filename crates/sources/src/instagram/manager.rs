@@ -14,7 +14,7 @@ const IG_APP_ID: &str = "936619743392459";
 const GRAPHQL_DOC_ID: &str = "10015901848480474";
 
 pub struct InstagramSource {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
 }
 
 pub(crate) fn build(cfg: &SourcesConfig, ctx: &SourceContext) -> Option<InstagramSource> {
@@ -35,7 +35,10 @@ impl InstagramSource {
             .await
             .map_err(|e| format!("Instagram embed request failed: {e}"))?;
         if res.status().is_success() {
-            let html = res.text().await.map_err(|e| format!("Instagram embed read failed: {e}"))?;
+            let html = res
+                .text()
+                .await
+                .map_err(|e| format!("Instagram embed read failed: {}", e.without_url()))?;
             if let Some(media) = model::extract_embed_media(&html) {
                 return Ok(Some(media));
             }
@@ -61,8 +64,10 @@ impl InstagramSource {
         if !gql.status().is_success() {
             return Err(format!("Instagram GraphQL returned HTTP {}", gql.status()));
         }
-        let body: Value =
-            gql.json().await.map_err(|e| format!("invalid Instagram GraphQL JSON: {e}"))?;
+        let body: Value = gql
+            .json()
+            .await
+            .map_err(|e| format!("invalid Instagram GraphQL JSON: {}", e.without_url()))?;
         Ok(body.pointer("/data/xdt_shortcode_media").filter(|v| !v.is_null()).cloned())
     }
 

@@ -10,7 +10,7 @@ use crate::config::{NoOptions, SourcesConfig};
 use crate::source::{AudioSource, LoadOutcome, SourceContext};
 
 pub struct GetyarnSource {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
 }
 
 pub(crate) fn build(cfg: &SourcesConfig, ctx: &SourceContext) -> Option<GetyarnSource> {
@@ -35,7 +35,10 @@ impl GetyarnSource {
         if !res.status().is_success() {
             return Err(format!("Getyarn returned HTTP {}", res.status()));
         }
-        res.text().await.map(Some).map_err(|e| format!("Getyarn HTML read failed: {e}"))
+        res.text()
+            .await
+            .map(Some)
+            .map_err(|e| format!("Getyarn HTML read failed: {}", e.without_url()))
     }
 }
 

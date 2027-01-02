@@ -11,7 +11,7 @@ use crate::config::{NoOptions, SourcesConfig};
 use crate::source::{AudioSource, LoadOutcome, SourceContext};
 
 pub struct VimeoSource {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
 }
 
 pub(crate) fn build(cfg: &SourcesConfig, ctx: &SourceContext) -> Option<VimeoSource> {
@@ -51,7 +51,10 @@ impl VimeoSource {
         if !res.status().is_success() {
             return Ok(None);
         }
-        res.json::<Value>().await.map(Some).map_err(|e| format!("invalid Vimeo JSON: {e}"))
+        res.json::<Value>()
+            .await
+            .map(Some)
+            .map_err(|e| format!("invalid Vimeo JSON: {}", e.without_url()))
     }
 
     async fn fetch_player_config(&self, config_url: &str) -> Result<Option<Value>, String> {
@@ -68,7 +71,10 @@ impl VimeoSource {
         if !res.status().is_success() {
             return Err(format!("Vimeo player config returned HTTP {}", res.status()));
         }
-        res.json::<Value>().await.map(Some).map_err(|e| format!("invalid Vimeo config JSON: {e}"))
+        res.json::<Value>()
+            .await
+            .map(Some)
+            .map_err(|e| format!("invalid Vimeo config JSON: {}", e.without_url()))
     }
 
     async fn load_video(&self, id: &str, hash: Option<&str>) -> Result<LoadOutcome, String> {

@@ -2,6 +2,7 @@ use kairo_core::track::{Track, UNKNOWN_AUTHOR, UNKNOWN_TITLE};
 use serde_json::{Value, json};
 
 use crate::common::{ExtendedMeta, TrackSpec, build_track};
+use crate::search::{AudioSearchResult, SearchType, SearchTypes, collection_stub};
 
 pub(crate) const SOURCE: &str = "spotify";
 pub(crate) const MAX_TRACKS: usize = 1_000;
@@ -218,4 +219,105 @@ pub(crate) fn set_track_isrc(track: &mut Track, isrc: String) {
     info.isrc = Some(isrc);
     let data = track.source_data().clone();
     track.resolve(info, data);
+}
+
+pub(crate) fn parse_search_result(data: &Value, types: SearchTypes) -> AudioSearchResult {
+    let mut out = AudioSearchResult::default();
+    let Some(root) = data.pointer("/data/searchV2") else {
+        return out;
+    };
+    if types.contains(SearchType::Track) {
+        out.tracks = root
+            .pointer("/tracksV2/items")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items.iter().filter_map(|i| parse_track(i, false, None, None, None)).collect()
+            })
+            .unwrap_or_default();
+    }
+    if types.contains(SearchType::Album) {
+        out.albums = parse_album_stubs(root.pointer("/albumsV2/items"));
+    }
+    if types.contains(SearchType::Artist) {
+        out.artists = parse_artist_stubs(root.pointer("/artists/items"));
+    }
+    if types.contains(SearchType::Playlist) {
+        out.playlists = parse_playlist_stubs(root.pointer("/playlists/items"));
+    }
+    out
+}
+
+fn parse_album_stubs(items: Option<&Value>) -> Vec<kairo_core::track::Playlist> {
+    items
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let obj = entry.get("data").unwrap_or(entry);
+            let id = obj.get("uri").and_then(Value::as_str)?.strip_prefix("spotify:album:")?;
+            let name = obj.get("name").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+            let author = obj
+                .pointer("/artists/items/0/profile/name")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let artwork = best_image(obj.pointer("/coverArt/sources"));
+            let total = obj.pointer("/tracks/totalCount").and_then(Value::as_u64);
+            Some(collection_stub(
+                "album",
+                name.to_owned(),
+                format!("https://open.spotify.com/album/{id}"),
+                artwork,
+                author,
+                total,
+            ))
+        })
+        .collect()
+}
+
+fn parse_artist_stubs(items: Option<&Value>) -> Vec<kairo_core::track::Playlist> {
+    items
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let obj = entry.get("data").unwrap_or(entry);
+            let id = obj.get("uri").and_then(Value::as_str)?.strip_prefix("spotify:artist:")?;
+            let name =
+                obj.pointer("/profile/name").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+            let artwork = best_image(obj.pointer("/visuals/avatarImage/sources"));
+            Some(collection_stub(
+                "artist",
+                format!("{name}'s Top Tracks"),
+                format!("https://open.spotify.com/artist/{id}"),
+                artwork,
+                Some(name.to_owned()),
+                None,
+            ))
+        })
+        .collect()
+}
+
+fn parse_playlist_stubs(items: Option<&Value>) -> Vec<kairo_core::track::Playlist> {
+    items
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let obj = entry.get("data").unwrap_or(entry);
+            let id = obj.get("uri").and_then(Value::as_str)?.strip_prefix("spotify:playlist:")?;
+            let name = obj.get("name").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+            let owner =
+                obj.pointer("/ownerV2/data/name").and_then(Value::as_str).map(str::to_owned);
+            let artwork = best_image(obj.pointer("/images/items/0/sources"));
+            let total = obj.pointer("/content/totalCount").and_then(Value::as_u64);
+            Some(collection_stub(
+                "playlist",
+                name.to_owned(),
+                format!("https://open.spotify.com/playlist/{id}"),
+                artwork,
+                owner,
+                total,
+            ))
+        })
+        .collect()
 }

@@ -6,22 +6,19 @@ use songbird::input::Input;
 
 use super::model::{self, SOURCE, USER_AGENT};
 use super::router::{self, RouteKind};
-use crate::common::{load_error, no_redirect_client};
+use crate::common::load_error;
 use crate::config::{NoOptions, SourcesConfig};
 use crate::source::{AudioSource, LoadOutcome, SourceContext};
 
 pub struct TikTokSource {
-    client: reqwest::Client,
-    no_redirect: reqwest::Client,
+    client: crate::outbound::MediaClient,
+    no_redirect: crate::outbound::MediaClient,
 }
 
 pub(crate) fn build(cfg: &SourcesConfig, ctx: &SourceContext) -> Option<TikTokSource> {
     let _ = cfg.provider::<NoOptions>(SOURCE)?;
     tracing::info!("tiktok source ready");
-    Some(TikTokSource {
-        client: ctx.http().clone(),
-        no_redirect: no_redirect_client(ctx.timeout(), ctx.http()),
-    })
+    Some(TikTokSource { client: ctx.http().clone(), no_redirect: ctx.no_redirect.clone() })
 }
 
 impl TikTokSource {
@@ -49,7 +46,10 @@ impl TikTokSource {
             .map(str::trim)
             .collect::<Vec<_>>()
             .join("; ");
-        let html = res.text().await.map_err(|e| format!("TikTok HTML read failed: {e}"))?;
+        let html = res
+            .text()
+            .await
+            .map_err(|e| format!("TikTok HTML read failed: {}", e.without_url()))?;
         Ok((html, cookie))
     }
 

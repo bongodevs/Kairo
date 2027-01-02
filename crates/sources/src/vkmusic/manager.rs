@@ -24,7 +24,7 @@ struct VkOptions {
 }
 
 pub struct VkMusicSource {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
     token: String,
     playlist_load_limit: usize,
     artist_load_limit: usize,
@@ -58,7 +58,8 @@ impl VkMusicSource {
         if !res.status().is_success() {
             return Err(format!("VK Music API returned HTTP {}", res.status()));
         }
-        let val: Value = res.json().await.map_err(|e| format!("invalid VK Music JSON: {e}"))?;
+        let val: Value =
+            res.json().await.map_err(|e| format!("invalid VK Music JSON: {}", e.without_url()))?;
         if let Some(msg) = val.pointer("/error/error_msg").and_then(Value::as_str) {
             return Err(format!("VK Music API error: {msg}"));
         }
@@ -279,6 +280,40 @@ impl AudioSource for VkMusicSource {
         self.resolve(identifier).await
     }
 
+    async fn load_search(
+        &self,
+        query: &str,
+        types: crate::search::SearchTypes,
+        _ctx: &SourceContext,
+    ) -> Result<Option<crate::search::AudioSearchResult>, String> {
+        use crate::search::{AudioSearchResult, SearchType};
+
+        let Some(RouteKind::Search(term)) = router::route(query) else {
+            return Ok(None);
+        };
+        let encoded = encode_uri_component(&term);
+        let mut out = AudioSearchResult::default();
+        if types.contains(SearchType::Album) {
+            let val = self.api_get("audio.searchAlbums", &format!("&q={encoded}&count=20")).await?;
+            out.albums = model::parse_playlist_stubs(val.pointer("/response/items"), "album");
+        }
+        if types.contains(SearchType::Artist) {
+            let val =
+                self.api_get("audio.searchArtists", &format!("&q={encoded}&count=20")).await?;
+            out.artists = model::parse_artist_stubs(val.pointer("/response/items"));
+        }
+        if types.contains(SearchType::Playlist) {
+            let val =
+                self.api_get("audio.searchPlaylists", &format!("&q={encoded}&count=20")).await?;
+            out.playlists = model::parse_playlist_stubs(val.pointer("/response/items"), "playlist");
+        }
+        if types.contains(SearchType::Track) {
+            let val = self.api_get("audio.search", &format!("&q={encoded}&sort=2")).await?;
+            out.tracks = parse_tracks(val.pointer("/response/items"), model::parse_track);
+        }
+        Ok(Some(out))
+    }
+
     async fn open(&self, track: &Track, ctx: &SourceContext) -> Result<Input, String> {
         let info = track.info().ok_or_else(|| String::from("unresolved VK track"))?;
         let val = self.api_get("audio.getById", &format!("&audios={}", info.identifier)).await?;
@@ -288,5 +323,34 @@ impl AudioSource for VkMusicSource {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| String::from("VK track missing playable URL"))?;
         Ok(ctx.http_input(url))
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn redaction_covers_provider_load_errors() {
+    use reqwest::dns::{Name, Resolve, Resolving};
+    use std::sync::Arc;
+    struct Offline;
+    impl Resolve for Offline {
+        fn resolve(&self, _: Name) -> Resolving {
+            Box::pin(async { Err(std::io::Error::other("fixture offline").into()) })
+        }
+    }
+    let _ = rustls_rustcrypto::provider().install_default();
+    let client =
+        reqwest::Client::builder().no_proxy().dns_resolver(Arc::new(Offline)).build().unwrap();
+    let source = VkMusicSource {
+        client: crate::outbound::MediaClient::fixture_transport(client),
+        token: "fake-provider-marker".into(),
+        playlist_load_limit: 1,
+        artist_load_limit: 1,
+    };
+    let LoadOutcome::Error { message, cause, .. } = source.resolve("vksearch:fixture").await else {
+        panic!("expected a load error")
+    };
+    assert!(message.contains("VK Music request failed"));
+    for field in [message, cause] {
+        assert!(!field.contains("fake-provider-marker") && !field.contains(API_BASE));
     }
 }

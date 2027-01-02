@@ -12,11 +12,11 @@ const YTM_BROWSE: &str = "https://music.youtube.com/youtubei/v1/browse?prettyPri
 const ONLY_TRACKS_PARAM: &str = "EgWKAQIIAWoMEAMQBBAJEAoQBRAV";
 
 pub(crate) struct YoutubeLyrics {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
 }
 
 impl YoutubeLyrics {
-    pub(crate) fn new(client: reqwest::Client) -> Self {
+    pub(crate) fn new(client: crate::outbound::MediaClient) -> Self {
         Self { client }
     }
 
@@ -34,7 +34,9 @@ impl YoutubeLyrics {
         if !res.status().is_success() {
             return Err(format!("YouTube Music returned HTTP {}", res.status()));
         }
-        res.json::<Value>().await.map_err(|e| format!("invalid YouTube Music JSON: {e}"))
+        res.json::<Value>()
+            .await
+            .map_err(|e| format!("invalid YouTube Music JSON: {}", e.without_url()))
     }
 
     async fn search_video_id(&self, query: &str) -> Result<Option<String>, String> {

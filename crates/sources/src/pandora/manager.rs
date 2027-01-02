@@ -38,7 +38,7 @@ struct PandoraTokens {
 }
 
 pub struct PandoraSource {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
     search_limit: usize,
     csrf_override: Option<String>,
     mirrors: Vec<String>,
@@ -89,8 +89,10 @@ impl PandoraSource {
         if !res.status().is_success() {
             return Err(format!("Pandora login returned HTTP {}", res.status()));
         }
-        let body: Value =
-            res.json().await.map_err(|e| format!("invalid Pandora login JSON: {e}"))?;
+        let body: Value = res
+            .json()
+            .await
+            .map_err(|e| format!("invalid Pandora login JSON: {}", e.without_url()))?;
         let auth_token = body
             .get("authToken")
             .and_then(Value::as_str)
@@ -141,8 +143,10 @@ impl PandoraSource {
                 .await
                 .map_err(|e| format!("Pandora request failed: {e}"))?;
             let status = res.status();
-            let val: Value =
-                res.json().await.map_err(|e| format!("invalid Pandora JSON for {path}: {e}"))?;
+            let val: Value = res
+                .json()
+                .await
+                .map_err(|e| format!("invalid Pandora JSON for {path}: {}", e.without_url()))?;
             let err_code = val.get("errorCode").and_then(Value::as_i64);
             let err_str = val.get("errorString").and_then(Value::as_str).unwrap_or("");
             let is_err = !status.is_success() || err_code.is_some();

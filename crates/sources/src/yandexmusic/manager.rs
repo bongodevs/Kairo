@@ -25,7 +25,7 @@ struct YandexOptions {
 }
 
 pub struct YandexMusicSource {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
     token: String,
     playlist_load_limit: usize,
     album_load_limit: usize,
@@ -66,8 +66,10 @@ impl YandexMusicSource {
         if !res.status().is_success() {
             return Err(format!("Yandex Music API returned HTTP {}", res.status()));
         }
-        let val =
-            res.json::<Value>().await.map_err(|e| format!("invalid Yandex Music JSON: {e}"))?;
+        let val = res
+            .json::<Value>()
+            .await
+            .map_err(|e| format!("invalid Yandex Music JSON: {}", e.without_url()))?;
         Ok(Some(val))
     }
 
@@ -119,7 +121,7 @@ impl YandexMusicSource {
             .map_err(|e| format!("Yandex LRC download failed: {e}"))?
             .text()
             .await
-            .map_err(|e| format!("Yandex LRC body error: {e}"))?;
+            .map_err(|e| format!("Yandex LRC body error: {}", e.without_url()))?;
         let duration_ms = info.length.map(kairo_core::Millis::get);
         let (text, lines) = crate::lyrics::parse_lrc_lines(&lrc_text, duration_ms, true, true);
         if lines.is_empty() && text.is_none() {
@@ -319,6 +321,22 @@ impl AudioSource for YandexMusicSource {
         self.resolve(identifier).await
     }
 
+    async fn load_search(
+        &self,
+        query: &str,
+        types: crate::search::SearchTypes,
+        _ctx: &SourceContext,
+    ) -> Result<Option<crate::search::AudioSearchResult>, String> {
+        let Some(RouteKind::Search(term)) = router::route(query) else {
+            return Ok(None);
+        };
+        let path = format!("/search?text={}&type=all&page=0", encode_uri_component(&term));
+        let Some(data) = self.get_json(&path).await? else {
+            return Ok(None);
+        };
+        Ok(Some(model::parse_search_result(&data, types)))
+    }
+
     async fn open(&self, track: &Track, ctx: &SourceContext) -> Result<Input, String> {
         let info = track.info().ok_or_else(|| String::from("unresolved Yandex track"))?;
         let Some(data) =
@@ -348,7 +366,7 @@ impl AudioSource for YandexMusicSource {
             .map_err(|e| format!("Yandex XML fetch failed: {e}"))?
             .text()
             .await
-            .map_err(|e| format!("Yandex XML read failed: {e}"))?;
+            .map_err(|e| format!("Yandex XML read failed: {}", e.without_url()))?;
         let stream_url = model::build_mp3_url(&xml)?;
         Ok(ctx.http_input(&stream_url))
     }

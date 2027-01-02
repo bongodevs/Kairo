@@ -35,7 +35,7 @@ struct CachedToken {
 }
 
 pub struct AppleMusicSource {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
     static_token: Option<String>,
     country_code: String,
     playlist_load_limit: usize,
@@ -100,7 +100,7 @@ impl AppleMusicSource {
             .map_err(|e| format!("Apple Music storefront request failed: {e}"))?
             .text()
             .await
-            .map_err(|e| format!("Apple Music storefront body error: {e}"))?;
+            .map_err(|e| format!("Apple Music storefront body error: {}", e.without_url()))?;
 
         let script_path = model::script_regex()
             .captures(&html)
@@ -117,7 +117,7 @@ impl AppleMusicSource {
             .map_err(|e| format!("Apple Music bundle fetch failed: {e}"))?
             .text()
             .await
-            .map_err(|e| format!("Apple Music bundle read failed: {e}"))?;
+            .map_err(|e| format!("Apple Music bundle read failed: {}", e.without_url()))?;
 
         let jwt = model::jwt_regex()
             .find(&js)
@@ -156,8 +156,10 @@ impl AppleMusicSource {
             if !res.status().is_success() {
                 return Err(format!("Apple Music API returned HTTP {status}"));
             }
-            let json =
-                res.json::<Value>().await.map_err(|e| format!("invalid Apple Music JSON: {e}"))?;
+            let json = res
+                .json::<Value>()
+                .await
+                .map_err(|e| format!("invalid Apple Music JSON: {}", e.without_url()))?;
             return Ok(Some(json));
         }
         Err(String::from("Apple Music authentication failed"))
@@ -387,6 +389,51 @@ impl AudioSource for AppleMusicSource {
 
     async fn load(&self, identifier: &str, _ctx: &SourceContext) -> LoadOutcome {
         self.resolve(identifier).await
+    }
+
+    async fn load_search(
+        &self,
+        query: &str,
+        types: crate::search::SearchTypes,
+        _ctx: &SourceContext,
+    ) -> Result<Option<crate::search::AudioSearchResult>, String> {
+        use crate::search::SearchType;
+
+        let Some(RouteKind::Search(term)) = router::route(query).map(|r| r.kind) else {
+            return Ok(None);
+        };
+        let mut kinds = Vec::new();
+        if types.contains(SearchType::Text) {
+            kinds.push("terms");
+        }
+        let mut api_types = Vec::new();
+        for (kind, name) in [
+            (SearchType::Track, "songs"),
+            (SearchType::Album, "albums"),
+            (SearchType::Artist, "artists"),
+            (SearchType::Playlist, "playlists"),
+        ] {
+            if types.contains(kind) {
+                api_types.push(name);
+            }
+        }
+        if !api_types.is_empty() {
+            kinds.push("topResults");
+        }
+        let mut path = format!(
+            "catalog/{}/search/suggestions?term={}&extend=artistUrl&kinds={}",
+            self.country_code,
+            encode_uri_component(&term),
+            kinds.join(",")
+        );
+        if !api_types.is_empty() {
+            path.push_str("&types=");
+            path.push_str(&api_types.join(","));
+        }
+        let Some(data) = self.get_json(&path).await? else {
+            return Ok(None);
+        };
+        Ok(Some(model::parse_search_suggestions(&data, types)))
     }
 
     async fn open(&self, _track: &Track, _ctx: &SourceContext) -> Result<Input, String> {

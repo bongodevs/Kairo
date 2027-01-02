@@ -16,7 +16,7 @@ enum TweetPayload {
 }
 
 pub struct TwitterSource {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
 }
 
 pub(crate) fn build(cfg: &SourcesConfig, ctx: &SourceContext) -> Option<TwitterSource> {
@@ -57,8 +57,10 @@ impl TwitterSource {
         if !res.status().is_success() {
             return Err(format!("Twitter lookup returned HTTP {}", res.status()));
         }
-        let val: Value =
-            res.json().await.map_err(|e| format!("invalid Twitter syndication JSON: {e}"))?;
+        let val: Value = res
+            .json()
+            .await
+            .map_err(|e| format!("invalid Twitter syndication JSON: {}", e.without_url()))?;
         Ok(Some(TweetPayload::Syndication(val)))
     }
 }

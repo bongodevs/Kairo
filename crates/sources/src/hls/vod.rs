@@ -19,22 +19,27 @@ use super::playlist::{
     resolve_media_playlist,
 };
 
-const PREFETCH_BATCH: usize = 6;
+const PREFETCH_BATCH: usize = 2;
 const STREAM_BUFFER_BYTES: usize = 256 * 1024;
 
 pub(crate) struct VodHlsInput {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
     url: String,
-    headers: Vec<(String, String)>,
+    headers: super::headers::Headers,
     segments: Option<Vec<Segment>>,
 }
 
 impl VodHlsInput {
+    pub(crate) fn with_cookies(mut self, cookies: Vec<super::Cookie>) -> Self {
+        self.headers.cookies = cookies;
+        self
+    }
     pub(crate) fn new(
-        client: reqwest::Client,
+        client: crate::outbound::MediaClient,
         url: String,
         headers: Vec<(String, String)>,
     ) -> Self {
+        let headers = super::headers::Headers::new(&url, headers);
         Self { client, url, headers, segments: None }
     }
 }
@@ -61,11 +66,7 @@ impl Compose for VodHlsInput {
                     resolve_media_playlist(&self.client, &self.url, &self.headers, false)
                         .await
                         .map_err(|err| AudioStreamError::Fail(err.into()))?;
-                let mut list = Vec::with_capacity(resolved.segments.len() + 1);
-                if let Some(init) = resolved.init_segment {
-                    list.push(init);
-                }
-                list.extend(resolved.segments);
+                let list = resolved.segments;
                 if list.is_empty() {
                     return Err(AudioStreamError::Fail(
                         "HLS playlist contained no segments".into(),
@@ -78,18 +79,18 @@ impl Compose for VodHlsInput {
 
         let store = Arc::new(Mutex::new(SegmentStore::default()));
         let notify = Arc::new(Notify::new());
-        let (stop_tx, stop_rx) = watch::channel(());
+        let (cursor_tx, cursor_rx) = watch::channel(0u64);
 
         let client = self.client.clone();
         let headers = self.headers.clone();
         let worker_store = Arc::clone(&store);
         let worker_notify = Arc::clone(&notify);
         tokio::spawn(async move {
-            prefetch_segments(client, headers, segments, worker_store, worker_notify, stop_rx)
+            prefetch_segments(client, headers, segments, worker_store, worker_notify, cursor_rx)
                 .await;
         });
 
-        let media = VodHlsStream { store, notify, _stop_tx: stop_tx, pos: 0, waiter: None };
+        let media = VodHlsStream { store, notify, cursor: cursor_tx, pos: 0, waiter: None };
         let stream = AsyncAdapterStream::new(Box::new(media), STREAM_BUFFER_BYTES);
         Ok(AudioStream { input: Box::new(stream) as Box<dyn MediaSource> })
     }
@@ -101,7 +102,7 @@ impl Compose for VodHlsInput {
 
 #[derive(Default)]
 struct SegmentStore {
-    chunks: Vec<Vec<u8>>,
+    chunks: HashMap<usize, Vec<u8>>,
     cum_len: Vec<u64>,
     total_len: u64,
     finished: bool,
@@ -111,7 +112,7 @@ struct SegmentStore {
 struct VodHlsStream {
     store: Arc<Mutex<SegmentStore>>,
     notify: Arc<Notify>,
-    _stop_tx: watch::Sender<()>,
+    cursor: watch::Sender<u64>,
     pos: u64,
     waiter: Option<Pin<Box<dyn Future<Output = ()> + Send + Sync>>>,
 }
@@ -137,18 +138,17 @@ impl AsyncRead for VodHlsStream {
                     return Poll::Ready(Err(io::Error::other("HLS store poisoned")));
                 };
 
-                if self.pos < guard.total_len {
-                    let idx = guard.cum_len.partition_point(|&end| end <= self.pos);
+                let idx = guard.cum_len.partition_point(|&end| end <= self.pos);
+                if let Some(chunk) = guard.chunks.get(&idx) {
                     let chunk_start = if idx == 0 { 0 } else { guard.cum_len[idx - 1] };
                     let offset = usize::try_from(self.pos - chunk_start).unwrap_or(0);
-                    let chunk = &guard.chunks[idx];
                     let avail = chunk.len().saturating_sub(offset);
                     let copy_len = avail.min(buf.remaining());
                     buf.put_slice(&chunk[offset..offset + copy_len]);
-                    (Some(copy_len), None, false, None)
+                    (Some((copy_len, copy_len == avail)), None, false, None)
                 } else if let Some(err) = &guard.error {
                     (None, Some(err.clone()), false, None)
-                } else if guard.finished {
+                } else if guard.finished && self.pos >= guard.total_len {
                     (None, None, true, None)
                 } else {
                     let mut fut = Box::pin(Arc::clone(&self.notify).notified_owned());
@@ -157,8 +157,11 @@ impl AsyncRead for VodHlsStream {
                 }
             };
 
-            if let Some(copy_len) = copied {
+            if let Some((copy_len, exhausted)) = copied {
                 self.pos += u64::try_from(copy_len).unwrap_or(0);
+                if exhausted {
+                    self.cursor.send_replace(self.pos);
+                }
                 return Poll::Ready(Ok(()));
             }
             if let Some(err) = error {
@@ -195,6 +198,7 @@ impl AsyncSeek for VodHlsStream {
         self.pos = u64::try_from(target)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "seek offset overflow"))?;
         self.waiter = None;
+        self.cursor.send_replace(self.pos);
         Ok(())
     }
 
@@ -215,27 +219,46 @@ impl AsyncMediaSource for VodHlsStream {
 }
 
 async fn prefetch_segments(
-    client: reqwest::Client,
-    headers: Vec<(String, String)>,
+    client: crate::outbound::MediaClient,
+    headers: super::headers::Headers,
     segments: Vec<Segment>,
     store: Arc<Mutex<SegmentStore>>,
     notify: Arc<Notify>,
-    mut stop_rx: watch::Receiver<()>,
+    mut cursor_rx: watch::Receiver<u64>,
 ) {
     let mut keys: HashMap<String, [u8; 16]> = HashMap::new();
-    let mut audio_pid: Option<u16> = None;
-
-    for batch in segments.chunks(PREFETCH_BATCH) {
-        if stop_rx.has_changed().is_err() {
-            return;
+    // Keep byte offsets and demux state so an evicted segment can be read again.
+    let mut pids = vec![None];
+    while cursor_rx.has_changed().is_ok() {
+        let pos = *cursor_rx.borrow_and_update();
+        let range = {
+            let Ok(mut guard) = store.lock() else { return };
+            let first = guard.cum_len.partition_point(|&end| end <= pos);
+            let end = (first + PREFETCH_BATCH).min(segments.len());
+            guard.chunks.retain(|i, _| (first..end).contains(i));
+            (first..end).find(|i| !guard.chunks.contains_key(i)).map(|start| {
+                let stop = (start + 1..end).find(|i| guard.chunks.contains_key(i)).unwrap_or(end);
+                start..stop
+            })
+        };
+        let Some(range) = range else {
+            if cursor_rx.changed().await.is_err() {
+                return;
+            }
+            continue;
+        };
+        let mut audio_pid = pids[range.start];
+        let batch = &segments[range.clone()];
+        if keys.len() + batch.len() > 16 {
+            keys.clear();
         }
         for seg in batch {
             if let Some(seg_key) = &seg.key
                 && !keys.contains_key(&seg_key.uri)
             {
                 let key_res = tokio::select! {
-                    _ = stop_rx.changed() => return,
-                    res = fetch_bytes_status(&client, &seg_key.uri, &headers, None) => res,
+                    _ = cursor_rx.wait_for(|_| false) => return,
+                    res = super::playlist::fetch_key(&client, &seg_key.uri, &headers) => res,
                 };
                 match key_res {
                     Ok(raw) => {
@@ -256,7 +279,7 @@ async fn prefetch_segments(
         let fetches =
             batch.iter().map(|seg| fetch_bytes_status(&client, &seg.url, &headers, seg.byte_range));
         let downloaded = tokio::select! {
-            _ = stop_rx.changed() => return,
+            _ = cursor_rx.wait_for(|_| false) => return,
             results = join_all(fetches) => results,
         };
 
@@ -278,26 +301,25 @@ async fn prefetch_segments(
             if !seg.is_init && is_mpeg_ts(&bytes) {
                 bytes = extract_ts_audio(&bytes, &mut audio_pid);
             }
-            if !bytes.is_empty() {
-                appended.push(bytes);
-            }
+            appended.push((bytes, audio_pid));
         }
 
-        if !appended.is_empty()
-            && let Ok(mut guard) = store.lock()
-        {
-            for chunk in appended {
-                let next_total = guard.total_len + u64::try_from(chunk.len()).unwrap_or(0);
-                guard.total_len = next_total;
-                guard.cum_len.push(next_total);
-                guard.chunks.push(chunk);
+        let Ok(mut guard) = store.lock() else { return };
+        for (idx, (chunk, pid)) in range.zip(appended) {
+            let start = if idx == 0 { 0 } else { guard.cum_len[idx - 1] };
+            let end = start + chunk.len() as u64;
+            if idx == guard.cum_len.len() {
+                guard.total_len = end;
+                guard.cum_len.push(end);
+                pids.push(pid);
+            } else if guard.cum_len[idx] != end {
+                guard.error = Some("HLS segment length changed on seek".into());
+                notify.notify_waiters();
+                return;
             }
-            notify.notify_waiters();
+            guard.chunks.insert(idx, chunk);
         }
-    }
-
-    if let Ok(mut guard) = store.lock() {
-        guard.finished = true;
+        guard.finished = guard.cum_len.len() == segments.len();
         notify.notify_waiters();
     }
 }
@@ -311,4 +333,63 @@ fn finish_with_error(
         guard.error = Some(err.into());
         notify.notify_waiters();
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn vod_evicts_consumed_payload_and_refetches_on_seek() {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let _ = rustls_rustcrypto::provider().install_default();
+    let (addr, server) = super::tests::hls_fixture(|req| {
+        let index = req.split_whitespace().nth(1).unwrap()[1..].parse::<usize>().unwrap();
+        ((index % 10).to_string().repeat(256 * 1024), "200 OK")
+    })
+    .await;
+    let segments = (0..60)
+        .map(|i| Segment {
+            url: format!("http://{addr}/{i}"),
+            seq: Default::default(),
+            is_init: false,
+            key: None,
+            discontinuity: false,
+            byte_range: None,
+        })
+        .collect();
+    let store = Arc::new(Mutex::new(SegmentStore::default()));
+    let notify = Arc::new(Notify::new());
+    let (tx, rx) = watch::channel(0u64);
+    let mut stream = VodHlsStream {
+        store: store.clone(),
+        notify: notify.clone(),
+        cursor: tx,
+        pos: 0,
+        waiter: None,
+    };
+    let client = crate::outbound::MediaClient::fixture_loopback(addr);
+    let worker = tokio::spawn(prefetch_segments(
+        client,
+        Default::default(),
+        segments,
+        store.clone(),
+        notify,
+        rx,
+    ));
+    let mut bytes = vec![0; 256 * 1024];
+    for i in 0..60 {
+        stream.read_exact(&mut bytes).await.unwrap();
+        assert!(bytes.iter().all(|&b| b == b'0' + i % 10));
+    }
+    let retained: usize = {
+        let guard = store.lock().unwrap();
+        assert!(guard.chunks.len() <= PREFETCH_BATCH);
+        assert!(!guard.chunks.contains_key(&1));
+        guard.chunks.values().map(Vec::len).sum()
+    };
+    assert!(retained <= 8 * 1024 * 1024, "retained {retained} payload bytes");
+    stream.seek(SeekFrom::Start(256 * 1024)).await.unwrap();
+    stream.read_exact(&mut bytes).await.unwrap();
+    assert!(bytes.iter().all(|&b| b == b'1'));
+    drop(stream);
+    tokio::time::timeout(std::time::Duration::from_secs(2), worker).await.unwrap().unwrap();
+    server.abort();
 }

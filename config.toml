@@ -53,8 +53,20 @@ mirrors = ['ytsearch:"%ISRC%"', "ytsearch:%QUERY%", "jssearch:%QUERY%"]
 # Optional Deezer ISRC mirror (requires `masterDecryptionKey` + `arls`/`keysApi` in `[sources.deezer]`):
 # mirrors = ["dzisrc:%ISRC%", 'ytsearch:"%ISRC%"', "ytsearch:%QUERY%", "jssearch:%QUERY%"]
 
+# Only sources with proxy.enabled = true use the shared HTTP(S) proxy.
+# For a separate proxy, replace the provider's proxy line with e.g.
+# proxy = { enabled = true, url = "http://127.0.0.1:3129", username = "", password = "" }
+# Approved internal origins stay direct.
+# Use a trusted proxy that restricts destination DNS and private networks.
+[sources.proxy]
+enabled = false
+url = ""
+# username = ""
+# password = ""
+
 # Spotify metadata source (open.spotify.com URLs, spsearch:, sprec:, spprev:), plays via mirrors.
 [sources.spotify]
+proxy = { enabled = false }
 enabled = true
 # spDc = ""
 playlistLoadLimit = 6
@@ -62,6 +74,7 @@ albumLoadLimit = 6
 
 # YouTube source backed by external kairo-yt-resolver (direct CDN, HLS, and SABR playback).
 [sources.youtube]
+proxy = { enabled = false }
 enabled = true
 resolverUrl = "http://127.0.0.1:8787"
 # apiToken = ""
@@ -73,12 +86,14 @@ playlistLoadLimit = 6
 
 # Direct JioSaavn source configuration (set `secretKey` for direct full-track DES decryption).
 [sources.jiosaavn]
+proxy = { enabled = false }
 enabled = true
 # secretKey = "12345678"
 artistTopTracks = 20
 
 # Gaana source (`gaana.com/{song,album,playlist,artist}` URLs and `gnsearch:`), plays via HLS.
 [sources.gaana]
+proxy = { enabled = false }
 enabled = true
 # streamKey = "16-byte-key"
 # streamIv = "16-byte-iv"
@@ -90,6 +105,7 @@ artistLoadLimit = 20
 
 # Apple Music metadata source (`music.apple.com`, `amsearch:`, `amprev:`), plays via mirrors.
 [sources.applemusic]
+proxy = { enabled = false }
 enabled = true
 # mediaApiToken = ""
 countryCode = "US"
@@ -98,6 +114,7 @@ albumLoadLimit = 6
 
 # Deezer source (`deezer.com`, `dzsearch:`, `dzisrc:`, `dzrec:`, `dzprev:`), direct Blowfish or mirror fallback.
 [sources.deezer]
+proxy = { enabled = false }
 enabled = true
 # masterDecryptionKey = ""
 # arls = []
@@ -116,6 +133,7 @@ mirrorFallback = true
 
 # Tidal metadata source (`tidal.com`, `tdsearch:`, `tdrec:`), plays via mirrors.
 [sources.tidal]
+proxy = { enabled = false }
 enabled = true
 # token = ""
 countryCode = "US"
@@ -125,16 +143,19 @@ artistLoadLimit = 20
 
 # Pandora metadata source (`pandora.com`, `pdsearch:`, `pdrec:`), plays via mirrors.
 [sources.pandora]
+proxy = { enabled = false }
 enabled = true
 searchLimit = 10
 # csrfToken = ""
 
 # Amazon Music metadata source (`music.amazon.*`, `azsearch:`), plays via mirrors.
 [sources.amazonmusic]
+proxy = { enabled = false }
 enabled = true
 
 # SoundCloud source (`soundcloud.com`, `scsearch:`), HLS/MP3 direct playback.
 [sources.soundcloud]
+proxy = { enabled = false }
 enabled = true
 allowSearch = true
 # clientId = ""
@@ -142,6 +163,7 @@ filterOutPreviewTracks = false
 
 # Qobuz source (`qobuz.com`, `qbsearch:`, `qbisrc:`, `qbrec:`), requires `userToken`.
 [sources.qobuz]
+proxy = { enabled = false }
 enabled = false
 # userToken = ""
 # appId = ""
@@ -152,6 +174,7 @@ artistLoadLimit = 10
 
 # Yandex Music source (`music.yandex.*`, `ymsearch:`, `ymrec:`), requires `token`.
 [sources.yandexmusic]
+proxy = { enabled = false }
 enabled = false
 # token = ""
 playlistLoadLimit = 6
@@ -160,6 +183,7 @@ artistLoadLimit = 20
 
 # VK Music source (`vk.com/audio...`, `vksearch:`, `vkrec:`), requires `accessToken`.
 [sources.vkmusic]
+proxy = { enabled = false }
 enabled = false
 # accessToken = ""
 playlistLoadLimit = 6
@@ -167,12 +191,14 @@ artistLoadLimit = 20
 
 # Bandcamp source (`*.bandcamp.com/{track,album}/...`, `bcsearch:`), direct MP3 streams.
 [sources.bandcamp]
+proxy = { enabled = false }
 enabled = true
 allowSearch = true
 searchLimit = 10
 
 # Audiomack source (`audiomack.com`, `amksearch:`), requires OAuth 1.0a consumer credentials.
 [sources.audiomack]
+proxy = { enabled = false }
 enabled = false
 # consumerKey = ""
 # consumerSecret = ""
@@ -181,6 +207,7 @@ artistLimit = 100
 
 # Audius source (`audius.co`, `ausearch:`), public read API and direct CDN streams.
 [sources.audius]
+proxy = { enabled = false }
 enabled = true
 allowSearch = true
 appName = "kairo"
@@ -188,44 +215,54 @@ searchLimit = 20
 
 # Mixcloud source (`mixcloud.com`, `mcsearch:`), GraphQL/REST metadata and encrypted HLS/HTTP streams.
 [sources.mixcloud]
+proxy = { enabled = false }
 enabled = true
 searchLimit = 10
 playlistLoadLimit = 6
 
 # Twitch live stream source (`twitch.tv/<channel>`), plays live audio/HLS.
 [sources.twitch]
+proxy = { enabled = false }
 enabled = true
 
 # Bilibili source (`bilibili.com/video/BV...` or `av...`), audio-only DASH or muxed MP4.
 [sources.bilibili]
+proxy = { enabled = false }
 enabled = true
 
 # TikTok source (`tiktok.com/@user/video/<id>`, `vm.tiktok.com`), public video audio extraction.
 [sources.tiktok]
+proxy = { enabled = false }
 enabled = true
 
 # Instagram source (`instagram.com/{p,reel,reels}/<code>`), public media embed/GraphQL.
 [sources.instagram]
+proxy = { enabled = false }
 enabled = true
 
 # Reddit source (`reddit.com/r/.../comments/...`, `redd.it/...`), direct audio or v.redd.it audio.
 [sources.reddit]
+proxy = { enabled = false }
 enabled = true
 
 # Twitter/X source (`x.com/<user>/status/<id>`), public video audio extraction.
 [sources.twitter]
+proxy = { enabled = false }
 enabled = true
 
 # Vimeo source (`vimeo.com/<id>`), public progressive MP4 or HLS audio streams.
 [sources.vimeo]
+proxy = { enabled = false }
 enabled = true
 
 # Telegram source (`t.me/<channel>/<message>`), direct public media files.
 [sources.telegram]
+proxy = { enabled = false }
 enabled = true
 
 # Flowery TTS source (`ftts://<text>?voice=...&translate=...&silence=...&speed=...&audio_format=...`).
 [sources.flowerytts]
+proxy = { enabled = false }
 enabled = true
 # voice = "Salli"
 translate = false
@@ -235,10 +272,12 @@ audioFormat = "mp3"
 
 # Getyarn source (`getyarn.io/yarn-clip/<id>`), short video/audio clips.
 [sources.getyarn]
+proxy = { enabled = false }
 enabled = true
 
 # Niconico source (`nicovideo.jp/watch/<id>`, `nico.ms/<id>`), DOMAND HLS or DMC streams.
 [sources.nico]
+proxy = { enabled = false }
 enabled = true
 # email = ""
 # password = ""
@@ -289,7 +328,7 @@ banner = true
 enabled = true
 includeClientInfo = false
 includeHeaders = false
-includeQueryString = true
+includeQueryString = true # raw query strings may contain secrets
 includePayload = true
 maxPayloadLength = 10000
 beforeRequest = false

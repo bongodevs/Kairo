@@ -2,7 +2,8 @@ use kairo_core::track::{Track, UNKNOWN_AUTHOR, UNKNOWN_TITLE};
 use md5::{Digest, Md5};
 use serde_json::Value;
 
-use crate::common::{self, ExtendedMeta, TrackSpec, id_str};
+use crate::common::{self, ExtendedMeta, TrackSpec, id_str, parse_tracks};
+use crate::search::{AudioSearchResult, SearchType, SearchTypes, collection_stub};
 
 pub(crate) const SOURCE: &str = "yandexmusic";
 const SIGN_SALT: &str = "XGRlBW9FXlekgbPrRHuSiA";
@@ -108,4 +109,84 @@ pub(crate) fn build_mp3_url(download_info_xml: &str) -> Result<String, String> {
     let sign_input = format!("{SIGN_SALT}{path}{s}");
     let md5_hex = hex::encode(Md5::digest(sign_input.as_bytes()));
     Ok(format!("https://{host}/get-mp3/{md5_hex}/{ts}{path}"))
+}
+
+pub(crate) fn parse_search_result(data: &Value, types: SearchTypes) -> AudioSearchResult {
+    let mut out = AudioSearchResult::default();
+    let Some(result) = data.get("result") else {
+        return out;
+    };
+    if types.contains(SearchType::Track) {
+        out.tracks = parse_tracks(result.pointer("/tracks/results"), |i| parse_track(i, "com"));
+    }
+    if types.contains(SearchType::Album) {
+        out.albums = result
+            .pointer("/albums/results")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|a| a.get("available").and_then(Value::as_bool) != Some(false))
+            .filter_map(|album| {
+                let id = id_str(album.get("id"))?;
+                let title = album.get("title").and_then(Value::as_str).unwrap_or_default();
+                let total = album.get("trackCount").and_then(Value::as_u64);
+                Some(collection_stub(
+                    "album",
+                    title.to_owned(),
+                    format!("https://music.yandex.com/album/{id}"),
+                    cover_uri(album),
+                    Some(parse_artists(album)),
+                    total,
+                ))
+            })
+            .collect();
+    }
+    if types.contains(SearchType::Artist) {
+        out.artists = result
+            .pointer("/artists/results")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|artist| {
+                let id = id_str(artist.get("id"))?;
+                let name = artist.get("name").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+                Some(collection_stub(
+                    "artist",
+                    format!("{name}'s Top Tracks"),
+                    format!("https://music.yandex.com/artist/{id}"),
+                    cover_uri(artist),
+                    Some(name.to_owned()),
+                    None,
+                ))
+            })
+            .collect();
+    }
+    if types.contains(SearchType::Playlist) {
+        out.playlists = result
+            .pointer("/playlists/results")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|playlist| {
+                let uid = id_str(playlist.pointer("/owner/uid"))?;
+                let kind = id_str(playlist.get("kind"))?;
+                let title = playlist.get("title").and_then(Value::as_str).unwrap_or_default();
+                let owner = playlist
+                    .pointer("/owner/name")
+                    .or_else(|| playlist.pointer("/owner/login"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let total = playlist.get("trackCount").and_then(Value::as_u64);
+                Some(collection_stub(
+                    "playlist",
+                    title.to_owned(),
+                    format!("https://music.yandex.com/users/{uid}/playlists/{kind}"),
+                    cover_uri(playlist),
+                    owner,
+                    total,
+                ))
+            })
+            .collect();
+    }
+    out
 }

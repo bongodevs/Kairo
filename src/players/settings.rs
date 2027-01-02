@@ -33,6 +33,7 @@ pub(crate) struct PlayerRuntime {
     pub(crate) scheduler: Scheduler,
     pub(crate) session_id: String,
     pub(crate) bitrate: Bitrate,
+    pub(crate) voice_policy: Arc<kairo_sources::outbound::VoicePolicy>,
     pub(crate) connect_timeout: Duration,
     pub(crate) default_crossfade: Option<CrossfadeOptions>,
     pub(crate) frame_buffer_duration: Duration,

@@ -10,7 +10,7 @@ use crate::config::{NoOptions, SourcesConfig};
 use crate::source::{AudioSource, LoadOutcome, SourceContext};
 
 pub struct TelegramSource {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
 }
 
 pub(crate) fn build(cfg: &SourcesConfig, ctx: &SourceContext) -> Option<TelegramSource> {
@@ -35,7 +35,10 @@ impl TelegramSource {
         if !res.status().is_success() {
             return Err(format!("Telegram returned HTTP {}", res.status()));
         }
-        let html = res.text().await.map_err(|e| format!("Telegram HTML read failed: {e}"))?;
+        let html = res
+            .text()
+            .await
+            .map_err(|e| format!("Telegram HTML read failed: {}", e.without_url()))?;
         if html.contains("tgme_widget_message_error") {
             return Ok(None);
         }

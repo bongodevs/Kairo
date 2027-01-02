@@ -9,7 +9,7 @@ use songbird::input::Input;
 
 use super::model::{self, SOURCE, USER_AGENT};
 use super::router::{self, RouteKind, VideoId};
-use crate::common::{load_error, no_redirect_client};
+use crate::common::load_error;
 use crate::config::{NoOptions, SourcesConfig};
 use crate::source::{AudioSource, LoadOutcome, SourceContext};
 
@@ -17,8 +17,8 @@ const API_BASE: &str = "https://api.bilibili.com";
 const REFERER: &str = "https://www.bilibili.com/";
 
 pub struct BilibiliSource {
-    client: reqwest::Client,
-    no_redirect: reqwest::Client,
+    client: crate::outbound::MediaClient,
+    no_redirect: crate::outbound::MediaClient,
     cookie: Mutex<Option<String>>,
 }
 
@@ -27,7 +27,7 @@ pub(crate) fn build(cfg: &SourcesConfig, ctx: &SourceContext) -> Option<Bilibili
     tracing::info!("bilibili source ready");
     Some(BilibiliSource {
         client: ctx.http().clone(),
-        no_redirect: no_redirect_client(ctx.timeout(), ctx.http()),
+        no_redirect: ctx.no_redirect.clone(),
         cookie: Mutex::new(None),
     })
 }
@@ -81,8 +81,10 @@ impl BilibiliSource {
             if !res.status().is_success() {
                 return Err(format!("Bilibili API returned HTTP {}", res.status()));
             }
-            let body: Value =
-                res.json().await.map_err(|e| format!("invalid Bilibili JSON: {e}"))?;
+            let body: Value = res
+                .json()
+                .await
+                .map_err(|e| format!("invalid Bilibili JSON: {}", e.without_url()))?;
             let code = body.get("code").and_then(Value::as_i64).unwrap_or(-1);
             if matches!(code, -404 | 62002 | 62004) {
                 return Ok(None);

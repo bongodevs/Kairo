@@ -45,6 +45,21 @@ impl EventHandler for TrackEndHandler {
     }
 }
 
+pub(super) struct CrossfadeStartHandler {
+    pub(super) player: Weak<GuildPlayer>,
+    pub(super) generation: u64,
+}
+
+#[async_trait]
+impl EventHandler for CrossfadeStartHandler {
+    async fn act(&self, _ctx: &EventContext<'_>) -> Option<Event> {
+        if let Some(player) = self.player.upgrade() {
+            player.announce_fade_start(self.generation).await;
+        }
+        Some(Event::Cancel)
+    }
+}
+
 pub(crate) struct TrackErrorHandler {
     pub(crate) player: Weak<GuildPlayer>,
     pub(crate) track: Track,
@@ -104,6 +119,21 @@ impl EventHandler for TrackWatchHandler {
     }
 }
 
+pub(crate) struct DriverConnectHandler {
+    pub(crate) player: Weak<GuildPlayer>,
+}
+
+#[async_trait]
+impl EventHandler for DriverConnectHandler {
+    async fn act(&self, _ctx: &EventContext<'_>) -> Option<Event> {
+        let Some(player) = self.player.upgrade() else {
+            return Some(Event::Cancel);
+        };
+        player.sync_connected();
+        None
+    }
+}
+
 pub(crate) struct DriverDisconnectHandler {
     pub(crate) player: Weak<GuildPlayer>,
 }
@@ -114,7 +144,8 @@ impl EventHandler for DriverDisconnectHandler {
         let Some(player) = self.player.upgrade() else {
             return Some(Event::Cancel);
         };
-        player.mark_disconnected();
+        // Reconcile against live driver state so a queued disconnect cannot clobber a newer connection.
+        player.sync_connected();
         if let EventContext::DriverDisconnect(data) = ctx {
             let (code, reason, by_remote) = disconnect_details(data.reason);
             player.runtime.metrics.record_voice_disconnect(code, by_remote);
@@ -234,6 +265,7 @@ impl GuildPlayer {
                     "message": message,
                     "severity": "common",
                     "cause": message,
+                    "causeStackTrace": "",
                 },
             })
             .to_string();
@@ -241,9 +273,7 @@ impl GuildPlayer {
         }
     }
 
-    pub(super) async fn emit_track_stuck(&self, track: &Track, pos_ms: u64, threshold_ms: u64) {
-        let source = track.info().map_or("unknown", |i| i.source_name.as_str());
-        self.runtime.metrics.record_track_stuck(source);
+    pub(super) fn emit_track_stuck(&self, track: &Track, pos_ms: u64, threshold_ms: u64) -> bool {
         let snap = track.snapshot(Millis::new(pos_ms));
         if let Ok(wire_track) = encode_snapshot(&snap, self.codecs()) {
             let payload = json!({
@@ -254,8 +284,13 @@ impl GuildPlayer {
                 "thresholdMs": threshold_ms,
             })
             .to_string();
-            self.send_lifecycle(payload).await;
+            if !self.runtime.sessions.try_send_stuck(&self.runtime.session_id, payload) {
+                return false;
+            }
         }
+        let source = track.info().map_or("unknown", |i| i.source_name.as_str());
+        self.runtime.metrics.record_track_stuck(source);
+        true
     }
 }
 
@@ -308,6 +343,7 @@ mod tests {
             scheduler: Scheduler::default(),
             session_id: String::from("s1"),
             bitrate: Bitrate::Bits(128_000),
+            voice_policy: Arc::default(),
             connect_timeout: Duration::from_secs(5),
             default_crossfade: None,
             frame_buffer_duration: Duration::from_secs(5),
@@ -411,6 +447,7 @@ mod tests {
                 scheduler: shared_scheduler.clone(),
                 session_id: sid,
                 bitrate: Bitrate::Bits(128_000),
+                voice_policy: Arc::default(),
                 connect_timeout: Duration::from_secs(5),
                 default_crossfade: None,
                 frame_buffer_duration: Duration::from_secs(5),

@@ -34,7 +34,7 @@ struct CachedToken {
 }
 
 pub struct SpotifySource {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
     sp_dc: Option<String>,
     playlist_load_limit: usize,
     album_load_limit: usize,
@@ -121,8 +121,10 @@ impl SpotifySource {
             if !res.status().is_success() {
                 return Err(format!("Spotify lyrics returned HTTP {}", res.status()));
             }
-            let val: Value =
-                res.json().await.map_err(|e| format!("invalid Spotify lyrics JSON: {e}"))?;
+            let val: Value = res
+                .json()
+                .await
+                .map_err(|e| format!("invalid Spotify lyrics JSON: {}", e.without_url()))?;
             let Some(lyrics_obj) = val.get("lyrics").filter(|v| v.is_object()) else {
                 return Ok(None);
             };
@@ -221,7 +223,10 @@ impl SpotifySource {
         if !res.status().is_success() {
             return Err(format!("Spotify embed page returned HTTP {}", res.status()));
         }
-        let html = res.text().await.map_err(|e| format!("Spotify embed body error: {e}"))?;
+        let html = res
+            .text()
+            .await
+            .map_err(|e| format!("Spotify embed body error: {}", e.without_url()))?;
         let (value, expires_at_ms) = model::extract_embed_session(&html)?;
         let exp = if expires_at_ms > now { expires_at_ms } else { now.saturating_add(300_000) };
         *self.token.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -251,7 +256,10 @@ impl SpotifySource {
             if !res.status().is_success() {
                 return Err(format!("Spotify partner API returned HTTP {}", res.status()));
             }
-            return res.json::<Value>().await.map_err(|e| format!("invalid Spotify JSON: {e}"));
+            return res
+                .json::<Value>()
+                .await
+                .map_err(|e| format!("invalid Spotify JSON: {}", e.without_url()));
         }
         Err(String::from("Spotify authentication failed"))
     }
@@ -595,6 +603,34 @@ impl AudioSource for SpotifySource {
 
     async fn load(&self, identifier: &str, _ctx: &SourceContext) -> LoadOutcome {
         self.resolve(identifier).await
+    }
+
+    async fn load_search(
+        &self,
+        query: &str,
+        types: crate::search::SearchTypes,
+        _ctx: &SourceContext,
+    ) -> Result<Option<crate::search::AudioSearchResult>, String> {
+        let Some(RouteKind::Search(term)) = router::route(query).map(|r| r.kind) else {
+            return Ok(None);
+        };
+        let data = self
+            .query(
+                "searchDesktop",
+                SEARCH_HASH,
+                json!({
+                    "searchTerm": term,
+                    "offset": 0,
+                    "limit": 10,
+                    "numberOfTopResults": 5,
+                    "includeAudiobooks": false,
+                    "includeArtistHasConcertsField": false,
+                    "includePreReleases": true,
+                    "includeAuthors": false,
+                }),
+            )
+            .await?;
+        Ok(Some(model::parse_search_result(&data, types)))
     }
 
     async fn open(&self, _track: &Track, _ctx: &SourceContext) -> Result<Input, String> {

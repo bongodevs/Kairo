@@ -16,8 +16,8 @@ use songbird::{ConnectionInfo, CoreEvent, Driver};
 
 use super::GuildId;
 use super::events::{
-    DriverDisconnectHandler, TrackEndHandler, TrackErrorHandler, TrackWatchHandler,
-    encode_player_update,
+    DriverConnectHandler, DriverDisconnectHandler, TrackEndHandler, TrackErrorHandler,
+    TrackWatchHandler, encode_player_update,
 };
 use super::filters::active_filter_mask;
 pub(crate) use super::settings::{CrossfadeSettings, PlayerRuntime, PlayerSnapshot, VoiceState};
@@ -114,7 +114,9 @@ impl GuildPlayer {
             out.missed_heartbeats.saturating_add(driver_stats.missed_heartbeats);
         out.dave_transitions = out.dave_transitions.saturating_add(driver_stats.dave_transitions);
 
-        if !self.connected.load(Ordering::Acquire) {
+        let connected = driver_stats.crypto_mode.is_some();
+        self.connected.store(connected, Ordering::Release);
+        if !connected {
             return;
         }
         out.connected += 1;
@@ -208,8 +210,11 @@ impl GuildPlayer {
         if !still_valid || !stuck.claim() {
             return;
         }
+        if !self.emit_track_stuck(&track, pos_ms, threshold_ms) {
+            stuck.release_claim();
+            return;
+        }
         tracing::warn!(guild = %self.guild_id, threshold_ms, pos_ms, "track playback stuck");
-        self.emit_track_stuck(&track, pos_ms, threshold_ms).await;
         self.emit_update().await;
     }
 
@@ -225,11 +230,6 @@ impl GuildPlayer {
 
     pub(crate) fn set_crossfade(&self, override_opts: Option<Option<CrossfadeOptions>>) {
         *locked(&self.crossfade_override) = override_opts;
-    }
-
-    pub(crate) fn set_next_track(&self, track: Option<Track>) {
-        self.clear_prepared();
-        *locked(&self.next_track) = track;
     }
 
     pub(crate) fn set_tape(&self, options: Option<TapeOptions>) {
@@ -300,12 +300,10 @@ impl GuildPlayer {
     }
 
     pub(crate) fn connection_state(&self) -> (bool, i64) {
-        let connected = self.connected.load(Ordering::Acquire);
-        let ping = if connected {
-            locked(&self.driver).as_ref().map_or(-1, Driver::ping_millis)
-        } else {
-            -1
-        };
+        let stats = locked(&self.driver).as_ref().map(Driver::stats).unwrap_or_default();
+        let connected = stats.crypto_mode.is_some();
+        self.connected.store(connected, Ordering::Release);
+        let ping = if connected { stats.ping_ms } else { -1 };
         (connected, ping)
     }
 
@@ -316,7 +314,7 @@ impl GuildPlayer {
         voice: VoiceState,
     ) -> Result<bool, String> {
         let _guard = self.voice_connect.lock().await;
-        if *locked(&self.voice) == voice && self.connected.load(Ordering::Acquire) {
+        if *locked(&self.voice) == voice && self.sync_connected() {
             return Ok(false);
         }
         let Some(channel) = std::num::NonZeroU64::new(channel_id) else {
@@ -343,7 +341,11 @@ impl GuildPlayer {
         });
         let res = connect_fut.await;
         self.runtime.metrics.record_voice_connect(&endpoint, res.is_ok());
-        res.map_err(|e| e.to_string())?;
+        if let Err(err) = res {
+            self.connected.store(false, Ordering::Release);
+            *locked(&self.voice) = VoiceState::default();
+            return Err(err.to_string());
+        }
         self.connected.store(true, Ordering::Release);
         *locked(&self.voice) = voice;
         Ok(true)
@@ -354,6 +356,7 @@ impl GuildPlayer {
         let driver = guard.get_or_insert_with(|| {
             let cfg = DriverConfig::default()
                 .use_softclip(true)
+                .voice_egress(self.runtime.voice_policy.clone())
                 .driver_timeout(Some(self.runtime.connect_timeout))
                 .frame_buffer_duration(self.runtime.frame_buffer_duration)
                 .async_frame_buffering(true)
@@ -364,6 +367,14 @@ impl GuildPlayer {
             if let Ok(chain) = KairoFilterChain::with_tape(filters, Some(Arc::clone(&self.tape))) {
                 driver.set_filters(vec![Box::new(chain)]);
             }
+            driver.add_global_event(
+                Event::Core(CoreEvent::DriverConnect),
+                DriverConnectHandler { player: Arc::downgrade(self) },
+            );
+            driver.add_global_event(
+                Event::Core(CoreEvent::DriverReconnect),
+                DriverConnectHandler { player: Arc::downgrade(self) },
+            );
             driver.add_global_event(
                 Event::Core(CoreEvent::DriverDisconnect),
                 DriverDisconnectHandler { player: Arc::downgrade(self) },
@@ -424,38 +435,62 @@ impl GuildPlayer {
         end_ms: Option<u64>,
         pause: bool,
     ) -> Result<(), String> {
-        self.start_track(track, start_ms, end_ms, pause, true).await
-    }
-
-    pub(super) async fn start_track(
-        self: &Arc<Self>,
-        track: Track,
-        start_ms: Option<u64>,
-        end_ms: Option<u64>,
-        pause: bool,
-        clear_pending: bool,
-    ) -> Result<(), String> {
-        if clear_pending {
-            self.clear_prepared();
-            self.clear_fade("replaced").await;
-            *locked(&self.next_track) = None;
-        }
+        self.clear_prepared();
+        self.clear_fade("replaced").await;
+        *locked(&self.next_track) = None;
         let input = self.runtime.sources.open_input(&track).await?;
-        self.start_with_input(track, input, start_ms, end_ms, pause, clear_pending).await
+        self.start_with_input(track, input, start_ms, end_ms, pause, None).await
     }
 
     pub(super) async fn start_with_input(
         self: &Arc<Self>,
+        track: Track,
+        input: songbird::input::Input,
+        start_ms: Option<u64>,
+        end_ms: Option<u64>,
+        pause: bool,
+        expected_generation: Option<u64>,
+    ) -> Result<(), String> {
+        let events = self.fade_events.lock().await;
+        self.start_with_input_locked(
+            &events,
+            track,
+            input,
+            start_ms,
+            end_ms,
+            pause,
+            expected_generation,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn start_with_input_locked(
+        self: &Arc<Self>,
+        _events: &tokio::sync::MutexGuard<'_, ()>,
         mut track: Track,
         input: songbird::input::Input,
         start_ms: Option<u64>,
         end_ms: Option<u64>,
         pause: bool,
-        snap_tape: bool,
+        expected_generation: Option<u64>,
     ) -> Result<(), String> {
+        let generation = if let Some(expected) = expected_generation {
+            let next = expected + 1;
+            if self
+                .generation
+                .compare_exchange(expected, next, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return Ok(());
+            }
+            next
+        } else {
+            self.generation.fetch_add(1, Ordering::AcqRel) + 1
+        };
         let pos_ms = start_ms.unwrap_or_else(|| track.initial_position().get());
         track.set_initial_position(Millis::new(pos_ms));
-        if snap_tape {
+        if expected_generation.is_none() {
             if pause {
                 self.tape.snap_paused();
             } else {
@@ -464,7 +499,6 @@ impl GuildPlayer {
         }
 
         let vol = self.master_volume_gain();
-        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         let end_reason = Arc::new(Mutex::new(None));
         let end_emitted = Arc::new(AtomicBool::new(false));
         let end_ms = Arc::new(Mutex::new(end_ms));
@@ -482,12 +516,11 @@ impl GuildPlayer {
             end_ms: Arc::clone(&end_ms),
         });
 
-        let handle = self.with_driver(|driver| {
-            if let Some(prev) = locked(&self.current).take() {
-                *locked(&prev.end_reason) = Some("replaced");
-            }
-            driver.play_only(sb_track)
-        });
+        let replaced = locked(&self.current).take();
+        if let Some(prev) = &replaced {
+            *locked(&prev.end_reason) = Some("replaced");
+        }
+        let handle = self.with_driver(|driver| driver.play_only(sb_track));
 
         if pos_ms > 0 {
             let _ = handle.seek_async(Duration::from_millis(pos_ms)).await;
@@ -508,14 +541,20 @@ impl GuildPlayer {
             stuck,
         });
         self.runtime.sessions.set_player_playing(&self.runtime.session_id, self.guild_id, !pause);
+        if let Some(prev) = replaced
+            && !prev.end_emitted.swap(true, Ordering::AcqRel)
+        {
+            self.emit_track_end(&prev.track, "replaced").await;
+        }
         self.emit_track_start(&track, pos_ms).await;
         Ok(())
     }
 
     pub(crate) async fn stop(&self) {
+        let _events = self.fade_events.lock().await;
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.clear_prepared();
-        self.clear_fade("stopped").await;
+        self.clear_fade_locked("stopped").await;
         *locked(&self.next_track) = None;
         self.tape.snap_playing();
         if let Some(active) = locked(&self.current).as_ref() {
@@ -574,26 +613,19 @@ impl GuildPlayer {
     pub(crate) async fn seek(&self, position_ms: u64) -> Result<(), String> {
         self.clear_prepared();
         self.reset_fade_for_seek().await;
-        self.reset_stuck_clock();
         self.tape.reset();
-        let (handle, last_pos) = {
-            let guard = locked(&self.current);
-            (
-                guard.as_ref().map(|a| a.handle.clone()),
-                guard.as_ref().map(|a| Arc::clone(&a.last_pos_ms)),
-            )
-        };
-        if let Some(handle) = handle {
+        let active = locked(&self.current)
+            .as_ref()
+            .map(|a| (a.handle.clone(), Arc::clone(&a.last_pos_ms), Arc::clone(&a.stuck)));
+        if let Some((handle, last_pos, stuck)) = active {
+            let _seeking = stuck.begin_seek(self.runtime.start);
             self.runtime.metrics.record_seek();
             let _ = handle.set_volume(self.master_volume_gain());
             handle
                 .seek_async(Duration::from_millis(position_ms))
                 .await
                 .map_err(|e| e.to_string())?;
-            if let Some(last_pos) = last_pos {
-                last_pos.store(position_ms, Ordering::Release);
-            }
-            self.reset_stuck_clock();
+            last_pos.store(position_ms, Ordering::Release);
         }
         Ok(())
     }
@@ -621,9 +653,10 @@ impl GuildPlayer {
 
     pub(crate) async fn shutdown(&self) {
         let _guard = self.voice_connect.lock().await;
+        let _events = self.fade_events.lock().await;
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.clear_prepared();
-        self.clear_fade("cleanup").await;
+        self.clear_fade_locked("cleanup").await;
         *locked(&self.next_track) = None;
         self.tape.set_options(None);
         if let Some(active) = locked(&self.current).take() {
@@ -664,11 +697,18 @@ impl GuildPlayer {
         cleared
     }
 
-    pub(super) fn mark_disconnected(&self) {
-        self.connected.store(false, Ordering::Release);
+    pub(super) fn sync_connected(&self) -> bool {
+        let connected = locked(&self.driver)
+            .as_ref()
+            .is_some_and(|driver| driver.stats().crypto_mode.is_some());
+        self.connected.store(connected, Ordering::Release);
+        connected
     }
 
     pub(super) async fn send_lifecycle(&self, msg: String) {
         self.runtime.sessions.send_lifecycle(&self.runtime.session_id, msg).await;
     }
 }
+
+#[cfg(test)]
+mod tests;

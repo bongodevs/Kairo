@@ -39,7 +39,7 @@ impl Default for AudiomackOptions {
 }
 
 pub struct AudiomackSource {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
     consumer_key: String,
     consumer_secret: String,
     search_limit: usize,
@@ -152,7 +152,10 @@ impl AudiomackSource {
         if !res.status().is_success() {
             return Err(format!("Audiomack API returned HTTP {}", res.status()));
         }
-        res.json::<Value>().await.map(Some).map_err(|e| format!("invalid Audiomack JSON: {e}"))
+        res.json::<Value>()
+            .await
+            .map(Some)
+            .map_err(|e| format!("invalid Audiomack JSON: {}", e.without_url()))
     }
 
     async fn search(&self, query: &str) -> Result<LoadOutcome, String> {

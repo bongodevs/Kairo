@@ -48,6 +48,7 @@ const KNOWN_ROUTES: &[&str] = &[
     "/v4/info",
     "/v4/stats",
     "/v4/loadtracks",
+    "/v4/loadsearch",
     "/v4/lyrics",
     "/v4/decodetrack",
     "/v4/decodetracks",

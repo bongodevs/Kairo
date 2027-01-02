@@ -56,7 +56,7 @@ enum Collection {
 }
 
 pub struct JioSaavnSource {
-    client: reqwest::Client,
+    client: crate::outbound::MediaClient,
     endpoint: String,
     secret_key: Option<[u8; 8]>,
     artist_top_tracks: usize,
@@ -123,7 +123,9 @@ impl JioSaavnSource {
 
     async fn open_url(&self, track: &Track) -> Result<String, String> {
         let info = track.info().ok_or_else(|| String::from("unresolved JioSaavn track"))?;
-        if let Some(url) = crate::mirror::preview_url(track)? {
+        let preview = crate::mirror::preview_url(track)?;
+        tracing::debug!(preview = preview.is_some(), "opening JioSaavn audio");
+        if let Some(url) = preview {
             return Ok(url);
         }
         self.resolve_direct_url(&info.identifier).await
@@ -145,7 +147,10 @@ impl JioSaavnSource {
         if !status.is_success() {
             return Err(format!("JioSaavn API returned HTTP {status}"));
         }
-        response.json::<T>().await.map_err(|err| format!("JioSaavn response decode failed: {err}"))
+        response
+            .json::<T>()
+            .await
+            .map_err(|err| format!("JioSaavn response decode failed: {}", err.without_url()))
     }
 
     async fn search(&self, query: &str, preview: bool) -> Result<LoadOutcome, String> {
@@ -295,4 +300,63 @@ impl AudioSource for JioSaavnSource {
         let url = self.open_url(track).await?;
         Ok(ctx.http_input(&url))
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn full_track_with_preview_metadata_requires_direct_resolution() {
+    let ctx = SourceContext::new(std::time::Duration::from_secs(1), &Default::default()).unwrap();
+    let source = JioSaavnSource {
+        client: ctx.http().clone(),
+        endpoint: DEFAULT_ENDPOINT.into(),
+        secret_key: None,
+        artist_top_tracks: 1,
+    };
+    let preview = "https://preview.example/audio.mp4";
+    for enabled in [false, true] {
+        let item = model::ApiTrack {
+            id: "fixture".into(),
+            media_preview_url: Some(preview.into()),
+            ..Default::default()
+        };
+        let track = model::build_track(item, false, enabled).unwrap();
+        let result = source.open_url(&track).await;
+        if enabled {
+            assert_eq!(result.unwrap(), preview)
+        } else {
+            assert!(result.unwrap_err().contains("direct stream"))
+        }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn api_get_decode_error_omits_url() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _ = rustls_rustcrypto::provider().install_default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let _ = socket.read(&mut [0; 1024]).await.unwrap();
+        let body = b"not-json";
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        socket.write_all(resp.as_bytes()).await.unwrap();
+        socket.write_all(body).await.unwrap();
+    });
+    let source = JioSaavnSource {
+        client: crate::outbound::MediaClient::fixture_loopback(addr),
+        endpoint: format!("http://{addr}/api.php"),
+        secret_key: None,
+        artist_top_tracks: 1,
+    };
+    let err = source
+        .api_get::<serde_json::Value>("search.getResults", &[("q", "secret-marker")])
+        .await
+        .unwrap_err();
+    assert!(err.contains("JioSaavn response decode failed"), "{err}");
+    assert!(!err.contains("secret-marker") && !err.contains(&addr.to_string()), "{err}");
 }
