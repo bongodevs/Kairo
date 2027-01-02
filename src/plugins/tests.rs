@@ -32,11 +32,28 @@ impl Drop for Fixture {
     }
 }
 fn binary() -> PathBuf {
-    env::current_exe().unwrap().with_file_name(format!(
-        "{}catalog{}",
-        env::consts::DLL_PREFIX,
-        env::consts::DLL_SUFFIX
-    ))
+    static CATALOG: std::sync::LazyLock<PathBuf> = std::sync::LazyLock::new(|| {
+        let path = env::current_exe().unwrap().with_file_name(catalog_name());
+        // Cargo can omit the unlinked cdylib beside the test executable.
+        if path.is_file() { path } else { build_catalog(".", "target/catalog-test") }
+    });
+    CATALOG.clone()
+}
+
+fn catalog_name() -> String {
+    format!("{}catalog{}", env::consts::DLL_PREFIX, env::consts::DLL_SUFFIX)
+}
+
+fn build_catalog(workspace: &str, target: &str) -> PathBuf {
+    let target = env::current_dir().unwrap().join(target);
+    let build = std::process::Command::new(env!("CARGO"))
+        .current_dir(workspace)
+        .args(["build", "--locked", "-p", "catalog", "--target-dir"])
+        .arg(&target)
+        .status()
+        .unwrap();
+    assert!(build.success(), "catalog build failed in {workspace}");
+    target.join("debug").join(catalog_name())
 }
 
 fn registry(config: &Config) -> SourceRegistry {
@@ -221,16 +238,7 @@ async fn frozen_abi_3_0_load_open_and_shutdown() {
     let dir = Fixture::new();
     let plugin = tokio::task::spawn_blocking(|| {
         // Use a standalone lockfile and target so Cargo cannot reuse the current SDK.
-        let root = std::env::current_dir().unwrap();
-        let target = root.join("target/abi-3.0");
-        let build = std::process::Command::new(env!("CARGO"))
-            .current_dir(root.join("examples/catalog/abi-3.0"))
-            .args(["build", "--locked", "-p", "catalog", "--target-dir"])
-            .arg(&target)
-            .status()
-            .unwrap();
-        assert!(build.success());
-        target.join("debug").join(binary().file_name().unwrap())
+        build_catalog("examples/catalog/abi-3.0", "target/abi-3.0")
     })
     .await
     .unwrap();
