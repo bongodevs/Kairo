@@ -45,11 +45,51 @@ impl VoicePolicy {
         Ok(policy)
     }
 
+    /// Return the authority only. The driver adds WSS and its own gateway version.
+    pub fn normalize_endpoint<'a>(&self, endpoint: &'a str) -> io::Result<&'a str> {
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a voice host with optional port or a WSS origin",
+            )
+        };
+        let endpoint = endpoint.trim();
+        let endpoint = match endpoint.split_once("://") {
+            Some((scheme, host)) if scheme.eq_ignore_ascii_case("wss") => host,
+            Some(_) => return Err(invalid()),
+            None => endpoint,
+        };
+        let host = match endpoint.split_once('?') {
+            Some((host, query)) if valid_version(query) => host,
+            Some(_) => return Err(invalid()),
+            None => endpoint,
+        };
+        let host = host.strip_suffix('/').unwrap_or(host);
+        if host.is_empty()
+            || host.ends_with(':')
+            || host.contains(['/', '\\', '@', '#', '%'])
+            || host.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(invalid());
+        }
+        let version = songbird::constants::VOICE_GATEWAY_VERSION;
+        let url = Url::parse(&format!("wss://{host}/?v={version}")).map_err(|_| invalid())?;
+        if url.port() == Some(0) {
+            return Err(invalid());
+        }
+        self.check_gateway(&url)?;
+        Ok(host)
+    }
+
     fn gateway(&self, url: &Url) -> Option<&Gateway> {
         self.gateways
             .iter()
             .find_map(|(origin, gateway)| (origin.origin() == url.origin()).then_some(gateway))
     }
+}
+
+fn valid_version(query: &str) -> bool {
+    query.strip_prefix("v=").is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn valid_origin(url: &Url) -> bool {
@@ -82,10 +122,7 @@ fn allowed(ip: IpAddr, exceptions: Option<&[Prefix]>) -> bool {
 
 impl VoiceEgressPolicy for VoicePolicy {
     fn check_gateway(&self, url: &Url) -> io::Result<()> {
-        let version = url.query().and_then(|query| query.strip_prefix("v="));
-        if !valid_origin(url)
-            || !version.is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-        {
+        if !valid_origin(url) || !url.query().is_some_and(valid_version) {
             return Err(blocked(
                 "voice gateway requires WSS and a bare host with optional port",
                 "use the host from the voice server update without a scheme or path",
@@ -121,6 +158,29 @@ impl VoiceEgressPolicy for VoicePolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn endpoint_normalization_preserves_the_gateway_boundary() {
+        let policy = VoicePolicy::default();
+        for endpoint in
+            ["eu.discord.media:443", "wss://eu.discord.media:443/", "eu.discord.media:443/?v=8"]
+        {
+            assert_eq!(policy.normalize_endpoint(endpoint).unwrap(), "eu.discord.media:443");
+        }
+        for endpoint in [
+            "ws://eu.discord.media",
+            "user@eu.discord.media",
+            "eu.discord.media/path",
+            "eu.discord.media/?v=8&x=1",
+            "eu.discord.media#x",
+            "eu.discord.media:0",
+            "127.0.0.1",
+            "wss://eu.discord.media.example",
+            "wss://eu.discord.media/../",
+        ] {
+            assert!(policy.normalize_endpoint(endpoint).is_err(), "{endpoint}");
+        }
+    }
 
     #[test]
     fn voice_gateway_requires_wss_and_complete_dns_labels() {

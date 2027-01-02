@@ -236,17 +236,29 @@ impl SessionStore {
         guild_id: GuildId,
         runtime: PlayerRuntime,
     ) -> Option<Arc<GuildPlayer>> {
-        let (existed, player) = {
-            let guard = locked(&self.inner);
-            let session = guard.open.get(session_id)?;
-            let existed = session.registry.get(guild_id).is_some();
-            let player = session.registry.get_or_create(guild_id, runtime);
-            (existed, player)
-        };
-        if !existed {
-            self.recount(session_id);
+        let mut sessions = locked(&self.inner);
+        let session = sessions.open.get_mut(session_id)?;
+        let (player, created) = session.registry.get_or_create(guild_id, runtime);
+        if created {
+            (session.players, session.playing_players) = session.registry.counts();
         }
         Some(player)
+    }
+
+    pub(crate) fn discard_failed_join(&self, session_id: &str, player: &Arc<GuildPlayer>) -> bool {
+        let mut sessions = locked(&self.inner);
+        let session = match sessions.open.get_mut(session_id) {
+            Some(session) => session,
+            None => match sessions.paused.get_mut(session_id) {
+                Some(paused) => &mut paused.session,
+                None => return false,
+            },
+        };
+        if !session.registry.discard_failed_join(player) {
+            return false;
+        }
+        (session.players, session.playing_players) = session.registry.counts();
+        true
     }
 
     pub(crate) fn remove_player(

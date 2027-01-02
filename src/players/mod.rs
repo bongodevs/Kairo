@@ -44,33 +44,56 @@ impl FromStr for GuildId {
     }
 }
 
+struct PlayerEntry {
+    player: Arc<GuildPlayer>,
+    first_update: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct PlayerRegistry {
-    entries: Mutex<HashMap<GuildId, Arc<GuildPlayer>>>,
+    entries: Mutex<HashMap<GuildId, PlayerEntry>>,
 }
 
 impl PlayerRegistry {
     pub(crate) fn get(&self, guild_id: GuildId) -> Option<Arc<GuildPlayer>> {
-        locked(&self.entries).get(&guild_id).cloned()
+        locked(&self.entries).get(&guild_id).map(|entry| entry.player.clone())
     }
 
     pub(crate) fn get_or_create(
         &self,
         guild_id: GuildId,
         runtime: PlayerRuntime,
-    ) -> Arc<GuildPlayer> {
+    ) -> (Arc<GuildPlayer>, bool) {
         let mut guard = locked(&self.entries);
-        Arc::clone(guard.entry(guild_id).or_insert_with(|| GuildPlayer::new(guild_id, runtime)))
+        let entry =
+            guard.entry(guild_id).and_modify(|entry| entry.first_update = false).or_insert_with(
+                || PlayerEntry { player: GuildPlayer::new(guild_id, runtime), first_update: true },
+            );
+        (entry.player.clone(), entry.first_update)
+    }
+
+    pub(crate) fn discard_failed_join(&self, player: &Arc<GuildPlayer>) -> bool {
+        let mut entries = locked(&self.entries);
+        let id = player.guild_id();
+        // A later PATCH or a delete and recreate owns the player now.
+        if entries
+            .get(&id)
+            .is_some_and(|entry| entry.first_update && Arc::ptr_eq(&entry.player, player))
+        {
+            entries.remove(&id);
+            return true;
+        }
+        false
     }
 
     pub(crate) fn list(&self) -> Vec<Arc<GuildPlayer>> {
-        locked(&self.entries).values().cloned().collect()
+        locked(&self.entries).values().map(|entry| entry.player.clone()).collect()
     }
 
     pub(crate) fn for_each(&self, mut f: impl FnMut(&GuildPlayer)) {
         let entries = locked(&self.entries);
-        for player in entries.values() {
-            f(player);
+        for entry in entries.values() {
+            f(&entry.player);
         }
     }
 
@@ -78,16 +101,17 @@ impl PlayerRegistry {
         let entries = locked(&self.entries);
         let total = u32::try_from(entries.len()).unwrap_or(u32::MAX);
         let playing =
-            u32::try_from(entries.values().filter(|p| p.is_playing()).count()).unwrap_or(u32::MAX);
+            u32::try_from(entries.values().filter(|entry| entry.player.is_playing()).count())
+                .unwrap_or(u32::MAX);
         (total, playing)
     }
 
     pub(crate) fn remove(&self, guild_id: GuildId) -> Option<Arc<GuildPlayer>> {
-        locked(&self.entries).remove(&guild_id)
+        locked(&self.entries).remove(&guild_id).map(|entry| entry.player)
     }
 
     pub(crate) fn drain(&self) -> Vec<Arc<GuildPlayer>> {
-        locked(&self.entries).drain().map(|(_, p)| p).collect()
+        locked(&self.entries).drain().map(|(_, entry)| entry.player).collect()
     }
 }
 

@@ -212,7 +212,7 @@ pub(crate) async fn update_player(
     };
 
     let voice_target = match body.voice {
-        Some(v) => match parse_voice_update(v) {
+        Some(v) => match parse_voice_update(v, &state.voice_policy) {
             Ok(parsed) => Some(parsed),
             Err(msg) => {
                 tracing::warn!(guild = %guild_id, %msg, "player update invalid voice");
@@ -246,6 +246,9 @@ pub(crate) async fn update_player(
             Ok(true) => player.emit_update().await,
             Ok(false) => {}
             Err(err) => {
+                if state.sessions.discard_failed_join(&session_id, &player) {
+                    player.shutdown().await;
+                }
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("Failed to connect to voice server: {err}"),
@@ -436,9 +439,16 @@ fn required_str(value: Option<String>, field: &str) -> Result<String, String> {
     value.filter(|s| !s.is_empty()).ok_or_else(|| format!("{field} is required"))
 }
 
-fn parse_voice_update(v: VoiceUpdate) -> Result<(u64, VoiceState), String> {
+fn parse_voice_update(
+    v: VoiceUpdate,
+    policy: &kairo_sources::outbound::VoicePolicy,
+) -> Result<(u64, VoiceState), String> {
     let token = required_str(v.token, "voice.token")?;
     let endpoint = required_str(v.endpoint, "voice.endpoint")?;
+    let endpoint = policy
+        .normalize_endpoint(&endpoint)
+        .map_err(|err| format!("Invalid voice.endpoint: {err}"))?
+        .to_owned();
     let session_id = required_str(v.session_id, "voice.sessionId")?;
     let channel_raw = v.channel_id.filter(|s| !s.is_empty());
     let channel_id = match channel_raw.as_deref() {
@@ -482,3 +492,6 @@ async fn render_player(player: &GuildPlayer) -> Result<PlayerResponse, StatusCod
         crossfade: snap.crossfade,
     })
 }
+
+#[cfg(test)]
+mod tests;
