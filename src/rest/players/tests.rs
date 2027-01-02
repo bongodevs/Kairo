@@ -4,13 +4,7 @@ use serde_json::json;
 
 #[tokio::test]
 async fn failed_voice_patch_only_discards_a_new_player() {
-    let mut config = Config::defaults();
-    // Approved origin, denied address. Exercise driver failure without a network connection.
-    config.kairo.outbound.voice = serde_json::from_value(json!({
-        "customGateways": [{"origin": "wss://127.0.0.1"}]
-    }))
-    .unwrap();
-    let state = AppState::from_config(&config).await.unwrap();
+    let state = AppState::from_config(&Config::defaults()).await.unwrap();
     assert!(state.sessions.reserve_for("test", 1));
     let patch = |body| {
         update_player(

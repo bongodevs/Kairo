@@ -40,7 +40,7 @@ async fn voice_gateway_policy_rejects_before_dialing() {
     };
     tokio::select! {
         result = player.connect_voice(3, 1, voice) => {
-            assert!(result.unwrap_err().contains("gateway host"));
+            assert!(result.unwrap_err().contains("non-public address"));
         }
         accepted = listener.accept() => {
             accepted.unwrap();

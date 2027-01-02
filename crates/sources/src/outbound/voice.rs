@@ -101,16 +101,13 @@ fn valid_origin(url: &Url) -> bool {
         && url.fragment().is_none()
 }
 
-fn discord_host(host: &str) -> bool {
-    host == "discord.media"
-        || host.strip_suffix(".discord.media").is_some_and(|prefix| {
-            prefix.split('.').all(|label| {
-                (1..=63).contains(&label.len())
-                    && !label.starts_with('-')
-                    && !label.ends_with('-')
-                    && label.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
-            })
-        })
+fn valid_domain(host: &str) -> bool {
+    host.split('.').all(|label| {
+        (1..=63).contains(&label.len())
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+    })
 }
 
 fn allowed(ip: IpAddr, exceptions: Option<&[Prefix]>) -> bool {
@@ -128,8 +125,8 @@ impl VoiceEgressPolicy for VoicePolicy {
                 "use the host from the voice server update without a scheme or path",
             ));
         }
-        if !url.host_str().is_some_and(discord_host) && self.gateway(url).is_none() {
-            return Err(blocked("voice gateway host is outside discord.media", EXCEPTION));
+        if url.domain().is_some_and(|host| !valid_domain(host)) {
+            return Err(blocked("invalid voice gateway hostname", "use valid DNS labels"));
         }
         Ok(())
     }
@@ -174,8 +171,6 @@ mod tests {
             "eu.discord.media/?v=8&x=1",
             "eu.discord.media#x",
             "eu.discord.media:0",
-            "127.0.0.1",
-            "wss://eu.discord.media.example",
             "wss://eu.discord.media/../",
         ] {
             assert!(policy.normalize_endpoint(endpoint).is_err(), "{endpoint}");
@@ -185,14 +180,12 @@ mod tests {
     #[test]
     fn voice_gateway_requires_wss_and_complete_dns_labels() {
         let policy = VoicePolicy::default();
-        for endpoint in ["wss://discord.media", "wss://eu.voice.discord.media:8443"] {
+        for endpoint in ["wss://discord.media", "wss://voice.example:8443"] {
             let url = Url::parse(&format!("{endpoint}/?v=8")).unwrap();
             policy.check_gateway(&url).unwrap();
         }
         for endpoint in [
             "ws://discord.media",
-            "wss://evil-discord.media",
-            "wss://discord.media.example",
             "wss://a..discord.media",
             "wss://user@discord.media",
             "wss://discord.media/path",
@@ -222,7 +215,7 @@ mod tests {
         assert!(policy.check_udp(&gateway, SocketAddr::new(ws, 5000)).is_err());
         assert!(policy.check_gateway_address(&gateway, udp.ip()).is_err());
         gateway.set_port(Some(443)).unwrap();
-        assert!(policy.check_gateway(&gateway).is_err());
+        policy.check_gateway(&gateway).unwrap();
         assert!(policy.check_gateway_address(&gateway, ws).is_err());
         assert!(policy.check_udp(&gateway, udp).is_err());
     }
@@ -230,7 +223,9 @@ mod tests {
     #[test]
     fn voice_policy_checks_udp_discovery_destination() {
         let policy = VoicePolicy::default();
-        let gateway = Url::parse("wss://us.discord.media/?v=8").unwrap();
+        let gateway = Url::parse("wss://voice.example/?v=8").unwrap();
+        policy.check_gateway(&gateway).unwrap();
+        policy.check_gateway_address(&gateway, "8.8.8.8".parse().unwrap()).unwrap();
         policy.check_udp(&gateway, "8.8.8.8:5000".parse().unwrap()).unwrap();
         for addr in ["[::ffff:127.0.0.1]:1", "10.0.0.1:1000", "8.8.8.8:0"] {
             assert!(policy.check_udp(&gateway, addr.parse().unwrap()).is_err());
