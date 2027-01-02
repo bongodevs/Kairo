@@ -80,7 +80,7 @@ async fn absent_directory_keeps_builtins_only() {
     assert!(!config.plugins.directory.exists());
 }
 
-struct Mirror(Track);
+struct Mirror(Track, String);
 #[async_trait::async_trait]
 impl AudioSource for Mirror {
     fn name(&self) -> &str {
@@ -93,7 +93,7 @@ impl AudioSource for Mirror {
         LoadOutcome::Track(self.0.make_clone())
     }
     async fn open(&self, _: &Track, ctx: &SourceContext) -> Result<Input, String> {
-        Ok(ctx.http_input("https://example.org/mirror"))
+        Ok(ctx.http_input(&self.1))
     }
 }
 
@@ -114,8 +114,10 @@ async fn open_catalog(cfg: &Config, id: &str, mirror: bool) -> Result<Input, Str
     if mirror {
         let mut info = track.info().unwrap().clone();
         info.source_name = "fixture".into();
-        sources
-            .register(Box::new(Mirror(TrackBuilder::new(track.reference().clone(), info).build())));
+        sources.register(Box::new(Mirror(
+            TrackBuilder::new(track.reference().clone(), info).build(),
+            "https://example.org/mirror".into(),
+        )));
     }
     let result = sources.open_input(&track).await;
     plugins.stop().await;
@@ -195,10 +197,8 @@ fn cached_release_must_match_lock() {
 async fn http_requires_permission_and_has_its_own_deadline() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let cfg: Config = toml::from_str(&format!(
-        "[[kairo.outbound.media.approvedOrigins]]\norigin='{url}'\naddresses=['127.0.0.1']"
-    ))
-    .unwrap();
+    let mut cfg = Config::default();
+    cfg.kairo.outbound.media.fixture_port = Some(listener.local_addr().unwrap().port());
     let mut host = Host { client: None, timeout: Duration::from_millis(30) };
     let request = || HttpRequest {
         url: url.clone(),
@@ -248,10 +248,7 @@ async fn frozen_abi_3_0_load_open_and_shutdown() {
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let mut cfg = dir.config(&format!("url='{origin}/sample.wav'"));
     cfg.plugin[0].path = Some(plugin.clone());
-    cfg.kairo.outbound.media.approved_origins.push(kairo_sources::outbound::MediaOrigin {
-        origin,
-        addresses: vec!["127.0.0.1".to_owned().try_into().unwrap()],
-    });
+    cfg.kairo.outbound.media.fixture_port = Some(listener.local_addr().unwrap().port());
     let input = open_catalog(&cfg, "catalog:full", false).await.unwrap();
     verify_audio_request(listener, input).await;
     assert_eq!(before, digest());
@@ -328,26 +325,27 @@ async fn release_download_verifies_before_publishing() {
 
 async fn verify_audio_request(listener: tokio::net::TcpListener, input: Input) {
     use songbird::input::codecs::{get_codec_registry, get_probe};
-    let router = axum::Router::new().route(
-        "/sample.wav",
-        axum::routing::get(|| async {
-            // One second of silence, mono 8 kHz signed PCM.
-            let mut wav = b"RIFF".to_vec();
-            wav.extend(16_036u32.to_le_bytes());
-            wav.extend(b"WAVEfmt ");
-            wav.extend(16u32.to_le_bytes());
-            for n in [1u16, 1, 8000, 0, 16000, 0, 2, 16] {
-                wav.extend(n.to_le_bytes())
-            }
-            wav.extend(b"data");
-            wav.extend(16_000u32.to_le_bytes());
-            wav.resize(16_044, 0);
-            ([("content-type", "audio/wav")], wav)
-        }),
-    );
+    let router = axum::Router::new().route("/sample.wav", axum::routing::get(sample));
     let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let parsed = input.make_playable_async(get_codec_registry(), get_probe()).await;
     task.abort();
     let _ = task.await;
     parsed.unwrap();
 }
+
+async fn sample() -> impl axum::response::IntoResponse {
+    // One second of silence, mono 8 kHz signed PCM.
+    let mut wav = b"RIFF".to_vec();
+    wav.extend(16_036u32.to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    for n in [1u16, 1, 8000, 0, 16000, 0, 2, 16] {
+        wav.extend(n.to_le_bytes())
+    }
+    wav.extend(b"data");
+    wav.extend(16_000u32.to_le_bytes());
+    wav.resize(16_044, 0);
+    ([("content-type", "audio/wav")], wav)
+}
+
+mod replacement;

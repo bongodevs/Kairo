@@ -26,6 +26,8 @@ pub struct Plugin {
     pub path: Option<PathBuf>,
     pub capabilities: Option<Vec<String>>,
     #[serde(default)]
+    pub replaces: Vec<String>,
+    #[serde(default)]
     pub config: toml::Table,
 }
 
@@ -54,6 +56,10 @@ fn component(value: &str) -> bool {
 }
 
 impl Plugin {
+    pub(crate) fn replacements(&self) -> impl Iterator<Item = &str> {
+        self.replaces.iter().filter_map(|item| item.strip_prefix("source:"))
+    }
+
     pub(crate) fn grants(&self, cap: &str) -> bool {
         self.capabilities
             .as_ref()
@@ -67,10 +73,26 @@ impl Plugins {
             return Err("plugins require a directory and a positive HTTP timeout".into());
         }
         let mut names = HashSet::new();
+        let mut targets = HashSet::new();
         for entry in entries {
             let name = &entry.name;
             if !valid_name(name) || !names.insert(name) {
                 return Err(format!("invalid or duplicate plugin name: {name}"));
+            }
+            for item in &entry.replaces {
+                let Some(target) = item.strip_prefix("source:").filter(|s| valid_name(s)) else {
+                    return Err(format!("plugin {name}: expected source:name in replaces"));
+                };
+                if matches!(target, "http" | "local") {
+                    return Err(format!(
+                        "plugin {name}: ABI 3.0 cannot replace {target} probe tracks"
+                    ));
+                }
+                if !entry.grants("sources") || !targets.insert(target) {
+                    return Err(format!(
+                        "plugin {name}: duplicate or unauthorized replacement {item}"
+                    ));
+                }
             }
             match (&entry.repo, &entry.tag, &entry.path) {
                 (Some(repo), Some(tag), None)
@@ -108,7 +130,23 @@ fn minimal_and_invalid_entries() {
     assert_eq!(cfg.plugins.directory, PathBuf::from("plugins"));
     assert!(cfg.plugins.auto_scan);
     assert_eq!(cfg.plugins.http_timeout_ms, 5000);
-    assert!(toml::from_str::<Config>("[[plugin]]\nname='demo'\nreplaces=[]").is_err());
+    for bad in
+        ["route:test", "filter:test", "lyrics:test", "source:http", "source:local", "source:"]
+    {
+        let cfg: Config =
+            toml::from_str(&format!("[[plugin]]\nname='demo'\nreplaces=['{bad}']")).unwrap();
+        assert!(cfg.validate().is_err());
+    }
+    let mut cfg: Config =
+        toml::from_str("[[plugin]]\nname='demo'\nreplaces=['source:jiosaavn']").unwrap();
+    cfg.validate().unwrap();
+    cfg.plugin[0].capabilities = Some(vec!["http".into()]);
+    assert!(cfg.validate().is_err());
+    cfg.plugin[0].capabilities = None;
+    let mut other = cfg.plugin[0].clone();
+    other.name = "other".into();
+    cfg.plugin.push(other);
+    assert!(cfg.validate().is_err());
     for bad in
         ["repo='a/b'", "capabilities=['filters']", "tag='v1'", "path='x'\nrepo='a/b'\ntag='v1'"]
     {

@@ -19,10 +19,17 @@ pub struct OutboundConfig {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct MediaConfig {
     pub max_redirects: usize,
+    #[cfg(feature = "test-fixtures")]
+    #[serde(skip)]
+    pub fixture_port: Option<u16>,
 }
 impl Default for MediaConfig {
     fn default() -> Self {
-        Self { max_redirects: 5 }
+        Self {
+            max_redirects: 5,
+            #[cfg(feature = "test-fixtures")]
+            fixture_port: None,
+        }
     }
 }
 
@@ -181,6 +188,14 @@ pub(crate) fn context(
     use crate::SourceConfigError;
     use std::sync::Arc;
     let _ = rustls_rustcrypto::provider().install_default();
+    #[cfg(feature = "test-fixtures")]
+    let fixture = config
+        .fixture_port
+        .map(|port| Url::parse(&format!("http://127.0.0.1:{port}")))
+        .transpose()
+        .map_err(|_| SourceConfigError::new("fixture", "invalid loopback port"))?;
+    #[cfg(feature = "test-fixtures")]
+    let resolver = resolver.or(fixture.as_ref());
     let policy = Arc::new(Policy {
         max: config.max_redirects,
         origins: resolver.into_iter().cloned().collect(),

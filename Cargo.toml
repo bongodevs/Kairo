@@ -92,4 +92,7 @@ opt-level = 3
 opt-level = 3
 
 [dev-dependencies]
+kairo-sources = { workspace = true, features = ["test-fixtures"] }
+base64.workspace = true
+des.workspace = true
 catalog = { path = "examples/catalog" }

@@ -224,6 +224,13 @@ impl SourceRegistry {
         self.register_arc(Arc::from(source));
     }
 
+    pub fn active_builtin(&self, name: &str) -> Option<Arc<dyn AudioSource>> {
+        if !self.known.contains(&name) {
+            return None;
+        }
+        self.by_name.get(name).map(|&index| self.sources[index].clone())
+    }
+
     pub fn is_reserved(&self, name: &str) -> bool {
         name == "kairo" || self.known.contains(&name) || self.by_name.contains_key(name)
     }

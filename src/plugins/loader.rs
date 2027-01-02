@@ -80,9 +80,15 @@ impl Plugins {
         };
         let runtime = Arc::new(Runtime::new(lib.init(host)?));
         for source in registrations {
-            codecs.register(PluginCodec::new(&source.name))?;
-            sources
-                .register(Box::new(Adapter { source: source.clone(), runtime: runtime.clone() }));
+            let original = sources.active_builtin(&source.name);
+            if original.is_none() {
+                codecs.register(PluginCodec::new(&source.name))?;
+            }
+            sources.register(Box::new(Adapter {
+                source: source.clone(),
+                runtime: runtime.clone(),
+                original,
+            }));
             claims.push(source);
         }
         self.versions.push((entry.name.clone(), version));
@@ -132,9 +138,18 @@ pub(super) fn validate(
     semver::Version::parse(&manifest.version).context("invalid plugin version")?;
     ensure!(!manifest.sources.is_empty() && entry.grants("sources"), "source capability required");
     ensure!(manifest.requires.iter().all(|c| entry.grants(c)), "required capability denied");
+    for target in entry.replacements() {
+        ensure!(registry.active_builtin(target).is_some(), "inactive replacement target {target}");
+        ensure!(
+            manifest.sources.iter().any(|s| s.name == target),
+            "manifest missing replacement {target}"
+        );
+    }
     for (i, source) in manifest.sources.iter().enumerate() {
         ensure!(
-            valid_name(&source.name) && !registry.is_reserved(&source.name),
+            valid_name(&source.name)
+                && (!registry.is_reserved(&source.name)
+                    || entry.replacements().any(|s| s == source.name)),
             "invalid or reserved source {}",
             source.name
         );
