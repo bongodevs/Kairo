@@ -42,7 +42,9 @@ Disabled until configured:
 
 ### JioSaavn migration
 
-JioSaavn now requires the ABI 3.0 build of [kairo-sources-plugin](https://github.com/bongodevs/kairo-sources-plugin). Stop Kairo, install the matching library as `plugins/sources.kai` beside the config, set `KAIRO_JIOSAAVN_SECRET_KEY` to your authorized eight-byte key and add this entry. Restart and check for both `sources` in `plugins` and `jiosaavn` in `sourceManagers` on `/v4/info`.
+JioSaavn requires [kairo-sources-plugin 0.1.0-beta](https://github.com/bongodevs/kairo-sources-plugin/releases/tag/0.1.0-beta) (ABI 3.0). This pre-release contains JioSaavn only. **Gaana remains built into Kairo and is absent from the plugin.** Downloads are available for Linux x86_64, Linux ARM64 and Windows x86_64. **There is no macOS build.** If you need JioSaavn on macOS, keep the previous Kairo build with the built-in provider.
+
+Before upgrading, download the matching `.kai` and `.kai.sha256` files. Verify the SHA-256 checksum before renaming the library. Stop Kairo, install the verified file as `plugins/sources.kai` in the server working directory, set `KAIRO_JIOSAAVN_SECRET_KEY` to your authorized eight-byte key and add this entry. After restarting, check `/v4/info` for `sources` version `0.1.0-beta` in `plugins` and `jiosaavn` in `sourceManagers`.
 
 ```toml
 [[plugin]]

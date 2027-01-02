@@ -85,7 +85,7 @@ allowDirectVideoIds = true
 allowDirectPlaylistIds = true
 playlistLoadLimit = 6
 
-# JioSaavn moved to the ABI 3.0 sources plugin. Install plugins/sources.kai
+# JioSaavn requires the sources plugin 0.1.0-beta. Install plugins/sources.kai
 # and set KAIRO_JIOSAAVN_SECRET_KEY before uncommenting this block.
 # [[plugin]]
 # name = "sources"
