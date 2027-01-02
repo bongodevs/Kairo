@@ -2,9 +2,9 @@ name: Image
 
 on:
   push:
-    branches: ["dev", "master", "beta"]
-    tags: ["v*"]
-  workflow_dispatch:
+    branches: ["dev"]
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -17,6 +17,7 @@ env:
 
 jobs:
   linux:
+    if: github.event_name == 'push' || startsWith(github.event.release.tag_name, 'v')
     name: Linux ${{ matrix.arch }}
     # Match the distroless cc-debian12 runtime glibc (2.36).
     runs-on: ubuntu-22.04
@@ -94,12 +95,13 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
+          flavor: latest=false
           tags: |
             type=ref,event=branch
             type=ref,event=tag
             type=semver,pattern={{version}}
-            type=sha,format=short,enable=${{ github.ref != 'refs/heads/beta' }}
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=short
+            type=raw,value=latest,enable=${{ github.event_name == 'release' && !github.event.release.prerelease }}
 
       - uses: docker/build-push-action@v6
         with:
