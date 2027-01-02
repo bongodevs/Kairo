@@ -40,6 +40,7 @@ mod keys_api;
 mod local;
 pub mod mirror;
 mod probe;
+mod proxy;
 mod source;
 
 use std::collections::HashMap;
@@ -60,6 +61,7 @@ pub use self::source::{AudioSource, LoadOutcome, SourceContext};
 /// Registry managing all active `AudioSource` backends and their shared transport context.
 pub struct SourceRegistry {
     ctx: SourceContext,
+    proxies: HashMap<String, SourceContext>,
     mirrors: Vec<String>,
     sources: Vec<Arc<dyn AudioSource>>,
     by_name: HashMap<&'static str, usize>,
@@ -68,6 +70,10 @@ pub struct SourceRegistry {
 }
 
 impl SourceRegistry {
+    fn context(&self, source: &str) -> &SourceContext {
+        self.proxies.get(source).unwrap_or(&self.ctx)
+    }
+
     pub fn new(
         enabled: &AudioSourcesConfig,
         sources_config: &SourcesConfig,
@@ -92,6 +98,7 @@ impl SourceRegistry {
     ) -> Result<Self, SourceConfigError> {
         let mut registry = Self {
             ctx: SourceContext::new(timeout, media)?,
+            proxies: proxy::contexts(sources_config, timeout, media)?,
             mirrors: sources_config.mirrors.clone(),
             sources: Vec::new(),
             by_name: HashMap::new(),
@@ -99,7 +106,12 @@ impl SourceRegistry {
             lyrics: LyricsRegistry::default(),
         };
         let handles = registry.register_sources(enabled, sources_config, lyrics_config)?;
-        registry.lyrics = LyricsRegistry::build(lyrics_config, handles, &registry.ctx);
+        registry.lyrics = LyricsRegistry::build(
+            lyrics_config,
+            handles,
+            registry.context("youtube"),
+            registry.context("lrclib"),
+        );
         Ok(registry)
     }
 
@@ -119,20 +131,20 @@ impl SourceRegistry {
         lyrics_cfg: &LyricsConfig,
     ) -> Result<SourceLyricsHandles, SourceConfigError> {
         let spotify_src = (enabled.is_enabled("spotify") || lyrics_cfg.is_enabled("spotify"))
-            .then(|| spotify::build(cfg, &self.ctx))
+            .then(|| spotify::build(cfg, self.context("spotify")))
             .flatten()
             .map(Arc::new);
         let deezer_src = (enabled.is_enabled("deezer") || lyrics_cfg.is_enabled("deezer"))
-            .then(|| deezer::build(cfg, &self.ctx))
+            .then(|| deezer::build(cfg, self.context("deezer")))
             .flatten()
             .map(Arc::new);
         let yandex_src = (enabled.is_enabled("yandexmusic")
             || lyrics_cfg.is_enabled("yandexmusic"))
-        .then(|| yandexmusic::build(cfg, &self.ctx))
+        .then(|| yandexmusic::build(cfg, self.context("yandexmusic")))
         .flatten()
         .map(Arc::new);
         let vk_src = (enabled.is_enabled("vkmusic") || lyrics_cfg.is_enabled("vkmusic"))
-            .then(|| vkmusic::build(cfg, &self.ctx))
+            .then(|| vkmusic::build(cfg, self.context("vkmusic")))
             .flatten()
             .map(Arc::new);
 
@@ -184,7 +196,7 @@ impl SourceRegistry {
             self.known.push(name);
         }
         if enabled.is_enabled(name)
-            && let Some(source) = build(&self.ctx)?
+            && let Some(source) = build(self.context(name))?
         {
             self.register_arc(Arc::new(source));
         }
@@ -243,7 +255,7 @@ impl SourceRegistry {
     pub async fn load(&self, identifier: &str) -> LoadOutcome {
         for source in &self.sources {
             if source.can_handle(identifier) {
-                return source.load(identifier, &self.ctx).await;
+                return source.load(identifier, self.context(source.name())).await;
             }
         }
         LoadOutcome::Empty
@@ -258,7 +270,9 @@ impl SourceRegistry {
             if !source.can_handle(query) {
                 continue;
             }
-            if let Some(result) = source.load_search(query, types, &self.ctx).await? {
+            if let Some(result) =
+                source.load_search(query, types, self.context(source.name())).await?
+            {
                 let filtered = result.filter_types(types);
                 return Ok((!filtered.is_empty()).then_some(filtered));
             }
@@ -272,7 +286,7 @@ impl SourceRegistry {
         if let Some(providers) = source.mirror_providers() {
             return self.open_mirror(track, providers).await;
         }
-        match source.open(track, &self.ctx).await {
+        match source.open(track, self.context(source.name())).await {
             Ok(input) => Ok(input),
             Err(err) => {
                 if let Some(providers) = source.fallback_mirrors() {
@@ -304,7 +318,7 @@ impl SourceRegistry {
                 && let Ok(owner) = self.source_by_name(&raw.source_name)
             {
                 let mut cloned = track.make_clone();
-                owner.enrich_mirror_track(&mut cloned, &self.ctx).await;
+                owner.enrich_mirror_track(&mut cloned, self.context(owner.name())).await;
                 if cloned.info().is_some_and(|i| i.isrc.is_some()) {
                     enriched = Some(cloned);
                 }
@@ -321,7 +335,7 @@ impl SourceRegistry {
             }) else {
                 continue;
             };
-            let outcome = backend.load(&mq.query, &self.ctx).await;
+            let outcome = backend.load(&mq.query, self.context(backend.name())).await;
             if let LoadOutcome::Error { message, .. } = &outcome {
                 tracing::debug!(source = backend.name(), query = %mq.query, err = %message, "mirror lookup failed");
                 failed_sources.push(backend.name());
@@ -346,10 +360,11 @@ impl SourceRegistry {
     /// Opens either the track's `previewUrl` or the best resolved mirror backend input.
     pub async fn open_mirror(&self, track: &Track, providers: &[String]) -> Result<Input, String> {
         if let Some(url) = mirror::preview_url(track)? {
+            let ctx = self.context(&track.info().ok_or("track is unresolved")?.source_name);
             return Ok(if url.contains(".m3u8") {
-                self.ctx.vod_hls_input(&url)
+                ctx.vod_hls_input(&url)
             } else {
-                self.ctx.http_input(&url)
+                ctx.http_input(&url)
             });
         }
         let resolved = self.resolve_mirror(track, providers).await?;
@@ -360,7 +375,7 @@ impl SourceRegistry {
             return Err(format!("mirror target {} cannot delegate playback", info.source_name));
         }
         tracing::debug!(source = info.source_name, title = info.title, "opened mirrored track");
-        backend.open(&resolved, &self.ctx).await
+        backend.open(&resolved, self.context(backend.name())).await
     }
 
     fn source_by_name(&self, name: &str) -> Result<&dyn AudioSource, String> {

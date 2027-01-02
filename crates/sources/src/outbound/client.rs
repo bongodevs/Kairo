@@ -40,6 +40,7 @@ impl MediaClient {
         policy: Arc<Policy>,
         timeout: Duration,
         follow: bool,
+        proxy: Option<&Url>,
     ) -> reqwest::Result<Self> {
         let build = |scope: Option<Url>| {
             let resolver = Resolver { policy: policy.clone(), scope: scope.clone() };
@@ -47,9 +48,12 @@ impl MediaClient {
             let builder = Client::builder()
                 .no_proxy()
                 .referer(false)
-                .dns_resolver(Arc::new(resolver))
                 .connect_timeout(timeout.max(Duration::from_secs(10)))
                 .read_timeout(timeout.max(Duration::from_secs(20)));
+            let builder = match proxy.filter(|_| scope.is_none()) {
+                Some(url) => builder.proxy(reqwest::Proxy::all(url.as_str())?),
+                None => builder.dns_resolver(Arc::new(resolver)),
+            };
             if !follow {
                 return builder.redirect(reqwest::redirect::Policy::none()).build();
             }
@@ -76,7 +80,8 @@ impl MediaClient {
             origin: format!("http://{addr}"),
             addresses: vec![super::Prefix(addr.ip(), 32)],
         });
-        Self::new(Arc::new(Policy::new(&config).unwrap()), Duration::from_secs(5), false).unwrap()
+        Self::new(Arc::new(Policy::new(&config).unwrap()), Duration::from_secs(5), false, None)
+            .unwrap()
     }
     pub fn request(&self, method: Method, url: impl IntoUrl) -> MediaRequest {
         let builder = url.into_url().map_err(MediaError::from).and_then(|url| {

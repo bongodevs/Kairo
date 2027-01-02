@@ -7,7 +7,8 @@ use crate::common::{clean_opt, encode_uri_component};
 use crate::source::SourceContext;
 
 const API_BASE: &str = "https://lrclib.net/api/search";
-const USER_AGENT: &str = "Kairo/4.9.0 (https://github.com/bongodevs/Kairo)";
+const USER_AGENT: &str =
+    concat!("Kairo/", env!("CARGO_PKG_VERSION"), " (https://github.com/bongodevs/Kairo)");
 
 pub(crate) struct LrcLibLyrics {
     client: crate::outbound::MediaClient,

@@ -135,7 +135,7 @@ impl Policy {
         Ok(Self { max: config.max_redirects, origins })
     }
 }
-fn valid_origin(url: &Url) -> bool {
+pub(crate) fn valid_origin(url: &Url) -> bool {
     url.has_host()
         && url.path() == "/"
         && url.query().is_none()
@@ -207,6 +207,7 @@ impl HttpEgressPolicy for Policy {
 pub(crate) fn context(
     timeout: std::time::Duration,
     config: &MediaConfig,
+    proxy: Option<&Url>,
 ) -> Result<(MediaClient, MediaClient, songbird::input::HttpClient), crate::SourceConfigError> {
     use crate::SourceConfigError;
     use std::sync::Arc;
@@ -215,11 +216,12 @@ pub(crate) fn context(
         Arc::new(Policy::new(config).map_err(|reason| SourceConfigError::new("outbound", reason))?);
     let build_error = || SourceConfigError::new("outbound", "could not build media transport");
     let origins = policy.origins.iter().map(|(u, _)| u.clone()).collect();
-    let playback = songbird::input::HttpClient::with_policy(timeout, policy.clone(), origins)
-        .map_err(|_| build_error())?;
+    let playback =
+        songbird::input::HttpClient::with_policy_and_proxy(timeout, policy.clone(), origins, proxy)
+            .map_err(|_| build_error())?;
     Ok((
-        MediaClient::new(policy.clone(), timeout, true).map_err(|_| build_error())?,
-        MediaClient::new(policy, timeout, false).map_err(|_| build_error())?,
+        MediaClient::new(policy.clone(), timeout, true, proxy).map_err(|_| build_error())?,
+        MediaClient::new(policy, timeout, false, proxy).map_err(|_| build_error())?,
         playback,
     ))
 }
