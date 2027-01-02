@@ -88,7 +88,6 @@ impl AppState {
         let voice_policy = kairo_sources::outbound::VoicePolicy::new(&config.kairo.outbound.voice)
             .map_err(anyhow::Error::msg)?;
         let (plugins, sources, codecs) = crate::plugins::Plugins::start(config, sources).await?;
-        sources.warn_unavailable_mirrors();
         Ok(Self {
             password: config.kairo.password.clone().filter(|p| !p.is_empty()),
             start: Instant::now(),

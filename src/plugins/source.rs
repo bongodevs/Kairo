@@ -4,10 +4,7 @@ use kairo_core::{
     track::{Playlist, SourceData, Track, TrackBuilder, TrackInfo},
 };
 use kairo_plugin_api::{self as api, Failure, Load, Playback, Source};
-use kairo_sources::{
-    AudioSource, LoadOutcome, SourceContext,
-    migrated::{JIOSAAVN, matches_jiosaavn},
-};
+use kairo_sources::{AudioSource, LoadOutcome, SourceContext};
 use reqwest::{
     Url,
     header::{HeaderName, HeaderValue},
@@ -32,9 +29,6 @@ impl AudioSource for Adapter {
     }
 
     fn can_handle(&self, id: &str) -> bool {
-        if self.name() == JIOSAAVN {
-            return matches_jiosaavn(id);
-        }
         if let Some(original) = &self.original {
             return original.can_handle(id);
         }
@@ -65,8 +59,7 @@ impl AudioSource for Adapter {
             .runtime
             .call(async |plugin| {
                 let load = plugin.load(self.name(), id).await?;
-                convert(self.name(), load, self.original.is_some() || self.name() == JIOSAAVN)
-                    .map_err(Failure::Unavailable)
+                convert(self.name(), load, self.original.is_some()).map_err(Failure::Unavailable)
             })
             .await;
         result.unwrap_or_else(|e| {

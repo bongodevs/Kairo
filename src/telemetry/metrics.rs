@@ -10,7 +10,6 @@ const PING_BOUNDS_MS: [u64; 10] = [5, 10, 20, 35, 50, 75, 100, 150, 250, 500];
 
 const KNOWN_SOURCES: &[&str] = &[
     "youtube",
-    "jiosaavn",
     "spotify",
     "applemusic",
     "deezer",

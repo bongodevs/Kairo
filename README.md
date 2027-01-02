@@ -54,9 +54,11 @@ name = "sources"
 mirror = false
 ```
 
-Remove `source:jiosaavn` from old `replaces` lists. It still works with a warning. Move `endpoint`, `artistTopTracks` and any explicit `secretKey` from `[sources.jiosaavn]` to the plugin table. Kairo never copies credentials automatically. Keep proxy policy under `[sources.jiosaavn.proxy]`. An explicit `false` for `kairo.sources.jiosaavn` or `sources.jiosaavn.enabled` still disables the provider.
+**Remove `source:jiosaavn` from `replaces` before upgrading.** The loader skips a plugin that targets a missing built-in. Move `endpoint`, `artistTopTracks` and any explicit `secretKey` to the plugin table. Set `enabled = false` on the plugin entry to disable it. Old built-in flags no longer control the plugin. Plugin API requests use the shared host media client.
 
-Use `mirror = false` to retain direct playback and let other providers use `jssearch:` as a mirror. With `mirror = true`, full tracks use other mirrors and `directFallback = true` opts into a direct retry. Previews stay direct. An absent or mirroring provider cannot serve as a mirror backend. Without the plugin saved tracks still decode, but JioSaavn playback and loads require reinstalling the plugin or rolling back Kairo.
+With `mirror = false`, other sources can use JioSaavn by adding `jssearch:%QUERY%` to their mirror list. With `mirror = true`, full tracks use other mirrors and `directFallback = true` enables a direct retry. Previews stay direct.
+
+Without the plugin, Kairo has no JioSaavn routes or startup warning. URLs follow ordinary HTTP routing. Saved tracks still decode and need the plugin for playback.
 
 ## Build from source
 

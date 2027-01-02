@@ -46,12 +46,11 @@ gaana = true
 # curve = "sCurve" # linear | exp | log | sCurve | sinusoidal
 # gapless = true
 
-# jssearch: is skipped unless the sources plugin provides direct JioSaavn playback.
 # Mirror resolution order (`%ISRC%`, `%QUERY%`) for metadata-only sources (per-source override: `[sources.<name>].mirrors`).
 [sources]
-mirrors = ['ytsearch:"%ISRC%"', "ytsearch:%QUERY%", "jssearch:%QUERY%"]
+mirrors = ['ytsearch:"%ISRC%"', "ytsearch:%QUERY%"]
 # Optional Deezer ISRC mirror (requires `masterDecryptionKey` + `arls`/`keysApi` in `[sources.deezer]`):
-# mirrors = ["dzisrc:%ISRC%", 'ytsearch:"%ISRC%"', "ytsearch:%QUERY%", "jssearch:%QUERY%"]
+# mirrors = ["dzisrc:%ISRC%", 'ytsearch:"%ISRC%"', "ytsearch:%QUERY%"]
 
 # Only sources with proxy.enabled = true use the shared HTTP(S) proxy.
 # For a separate proxy, replace the provider's proxy line with e.g.
@@ -84,14 +83,6 @@ allowSearch = true
 allowDirectVideoIds = true
 allowDirectPlaylistIds = true
 playlistLoadLimit = 6
-
-# JioSaavn requires the sources plugin 0.1.0-beta. Install plugins/sources.kai
-# and set KAIRO_JIOSAAVN_SECRET_KEY before uncommenting this block.
-# [[plugin]]
-# name = "sources"
-# [plugin.config.jiosaavn]
-# mirror = false
-# artistTopTracks = 20
 
 # Gaana source (`gaana.com/{song,album,playlist,artist}` URLs and `gnsearch:`), plays via HLS.
 [sources.gaana]

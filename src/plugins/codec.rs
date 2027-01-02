@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use kairo_core::track::codec::{SourcePayloadCodec, SourceTrackCodec, TrackCodecError};
+use kairo_core::track::codec::{
+    ExtendedTrackCodec, SourcePayloadCodec, SourceTrackCodec, TrackCodecError,
+};
 use kairo_core::track::{SourceData, TrackInfo};
 use kairo_plugin_api::{MAX_DATA, MAX_MESSAGE};
 use serde_json::{Map, Value};
@@ -57,10 +59,10 @@ impl SourcePayloadCodec for PluginCodec {
     fn decode(
         &self,
         payload: &[u8],
-        _info: &TrackInfo,
+        info: &TrackInfo,
     ) -> Result<(SourceData, Map<String, Value>), TrackCodecError> {
         let Some(payload) = payload.strip_prefix(MAGIC) else {
-            return Err(TrackCodecError::WrongSourceData);
+            return ExtendedTrackCodec.decode(payload, info);
         };
         let (&kind, payload) = payload.split_first().ok_or(TrackCodecError::Truncated)?;
         if payload.len() > MAX_MESSAGE {
